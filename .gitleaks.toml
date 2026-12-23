@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "A made-up test person's public contact code (a public key, never a private one)"
+paths = ['''^soaktest/src/main/assets/code\.txt$''']
