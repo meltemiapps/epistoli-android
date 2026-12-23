@@ -29,7 +29,10 @@ class SystemTest {
     private val options = Environment.Options("systemtest", root)
     private lateinit var activity: ActivityScenario<MainActivity>
 
-    @Before fun launch() { Environment.erase(context, options); BackupFile(context).forget(); switch(); activity = ActivityScenario.launch(MainActivity::class.java) }
+    @Before fun launch() { Environment.erase(context, options); BackupFile(context).forget()
+        // The app offers a backup once ever, and the emulator remembers that from the last run.
+        context.getSharedPreferences("app.${options.name}", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        switch(); activity = ActivityScenario.launch(MainActivity::class.java) }
     @After fun close() { activity.close(); app.model.environment?.erase(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
     private fun switch() = runBlocking { withContext(Dispatchers.Main) { app.router.clear(); app.model.switchTo(options) } }
 
