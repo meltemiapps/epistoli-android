@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Tests, lint, release build
+    # Standard GitHub-hosted runner, free for public repositories. Do not change to a larger (billed) one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      EPISTOLI_CI: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Brand and secret checks
+        run: |
+          scripts/brand_check.sh
+          scripts/secret_scan.sh HEAD
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: Bridge/go.sum
+      - name: Test Go bridge
+        working-directory: Bridge
+        run: go test ./...
+      - name: Java and Android SDK
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          yes | JAVA_HOME="$JAVA_HOME_21_X64" "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.2" "ndk;29.0.14206865" > /dev/null
+      - name: Build GopenPGP and check its checksum
+        run: scripts/build_gopenpgp.sh
+      - name: Unit tests and lint
+        run: ./gradlew --console=plain :app:testDebugUnitTest :app:lintRelease
+      - name: Release bundle (unsigned) and its checks
+        run: |
+          ./gradlew --console=plain :app:bundleRelease
+          scripts/check_bundle.sh app/build/outputs/bundle/release/app-release.aab

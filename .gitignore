@@ -1,0 +1,25 @@
+# Built or downloaded
+build/
+.gradle/
+.kotlin/
+*.apk
+*.aab
+/interop/tmp/
+
+# Signing and local settings: never commit
+*.jks
+*.keystore
+*.p12
+signing.properties
+local.properties
+google-services.json
+client_secret*.json
+.env
+.env.*
+
+# Editors and macOS
+.idea/
+*.iml
+.DS_Store
+__pycache__/
+/vendor/
