@@ -41,8 +41,9 @@ object DemoData {
             Line(alex, 42, null), Line(alex, 41, "The harbour from the deck. Grandma would love this."), Line(null, 30, "Beautiful 😍 Send it to γιαγιά too!"))
         if (keyChange) person("Nikos").key.let { env.contacts.offer(OfferedKey("Nikos", nikos.address, it.fingerprint.hex, it.data, KeySource.RECEIVED_OTHERWISE), me, ago(60)) }
         val contents = KeyBackupContents(me, env.contacts.all(), ago(20))
-        env.backups.save(env.keyBackup.seal(contents, PASSPHRASE))
-        env.ledger.record(contents, ago(20))
+        val sealed = env.keyBackup.seal(contents, PASSPHRASE)
+        env.backups.save(sealed)
+        env.ledger.record(contents, sealed, ago(20))
         env.marker.write()
     }
 
@@ -50,7 +51,7 @@ object DemoData {
 
     private fun chat(env: Environment, me: Identity, people: List<Person>, title: String?, now: Double, vararg lines: Line) {
         val id = if (people.size == 1) ConversationId.direct(me.address, people[0].address)!! else ConversationId.newGroup()
-        env.conversations.create(id, title, people.map { it.address }, now - lines[0].minutesAgo * 60 - 60)
+        env.conversations.create(id, me.address, title, people.map { it.address }, now - lines[0].minutesAgo * 60 - 60)
         lines.forEachIndexed { i, l ->
             val at = now - l.minutesAgo * 60
             val photo = if (l.text == null) harbour() else null

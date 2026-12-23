@@ -62,6 +62,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.FileProvider
 import com.meltemiapps.epistoli.AppModel
+import com.meltemiapps.epistoli.Features
+import com.meltemiapps.epistoli.NOT_DELIVERED
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.messaging.ChatMessage
 import com.meltemiapps.epistoli.messaging.Conversation
@@ -99,6 +101,7 @@ fun ChatScreen(id: ConversationId) {
     var warned by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf<ImageBitmap?>(null) }
     val changed = model.keyChangedMembers(conversation)
+    val readOnly = model.isReadOnly(conversation)
     val other = if (conversation.kind == ConversationKind.DIRECT) conversation.members.firstOrNull()?.let { model.contact(it) } else null
 
     fun guarded(action: suspend () -> Unit) { if (changed.isEmpty() || warned) scope.launch { action() } else pending = action }
@@ -121,21 +124,23 @@ fun ChatScreen(id: ConversationId) {
     Screen {
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize().safeDrawingPadding()) {
             ChatHeader(conversation, model.title(conversation), other, Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp), router::back,
-                togglePgp = { if (conversation.pgp) confirmingPgpOff = true else scope.launch { model.setPgp(true, id) } },
+                togglePgp = { if (readOnly) model.sendError = AppModel.OLD_IDENTITY else if (conversation.pgp) confirmingPgpOff = true else scope.launch { model.setPgp(true, id) } },
                 openDetails = { other?.let { router.open(Route.ContactPage(it.id)) } },
                 block = { other?.let { if (it.isBlocked) scope.launch { model.setBlocked(it, false) } else confirmingBlock = true } },
                 report = { reporting = true })
             Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 10.dp), Arrangement.spacedBy(8.dp)) {
                 Text(when {
-                    !conversation.pgp -> "PGP off: protected in transit (TLS) and by your cloud provider, who could technically read it."
+                    !conversation.pgp && Features.GOOGLE_DRIVE -> "PGP off: protected in transit (TLS) and by your cloud provider, who could technically read it."
+                    !conversation.pgp -> "PGP off: messages are signed, but not PGP-encrypted."
                     conversation.members.all { model.contact(it)?.isVerified == true } -> "PGP on: only the people in this chat can read it. Keys checked by QR code."
                     else -> "PGP on: only the people in this chat can read it. Scan their code in person to check their key."
                 }, Modifier.testTag("banner.pgp").fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.32f)).padding(horizontal = 12.dp, vertical = 8.dp), size = 12.sp, align = TextAlign.Center)
+                if (!Features.GOOGLE_DRIVE) Text(NOT_DELIVERED, Modifier.testTag("banner.notdelivered").fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.32f)).padding(horizontal = 12.dp, vertical = 8.dp), size = 12.sp, weight = Semi, align = TextAlign.Center)
                 changed.forEach { KeyChangeBanner(it.displayName) }
             }
-            MessageList(conversation, messages, Modifier.weight(1f)) { info ->
+            MessageList(conversation, messages, Modifier.weight(1f)) { message, info ->
                 scope.launch {
-                    try { viewing = AttachmentViewer.open(context, info, model.attachmentData(info)) } catch (e: CancellationException) { throw e } catch (_: Exception) { model.sendError = "Couldn't open ${info.name}." }
+                    try { viewing = AttachmentViewer.open(context, info, model.attachmentData(message)) } catch (e: CancellationException) { throw e } catch (_: Exception) { model.sendError = "Couldn't open ${info.name}." }
                 }
             }
             model.sendError?.let { error ->
@@ -145,6 +150,8 @@ fun ChatScreen(id: ConversationId) {
                 Icon(Icon.HAND, 20.dp)
                 Text("You blocked ${other.displayName}. Their messages are dropped.", Modifier.weight(1f), size = 14.sp, weight = Semi)
                 Text("Unblock", Modifier.testTag("chat.unblock").glass(14.dp).tap { scope.launch { model.setBlocked(other, false) } }.padding(horizontal = 12.dp, vertical = 9.dp), size = 14.sp, weight = Semi)
+            } else if (readOnly) Row(Modifier.testTag("chat.readonly").padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().glass(22.dp).padding(12.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Icon(Icon.KEY, 20.dp); Text(AppModel.OLD_IDENTITY, Modifier.weight(1f), size = 14.sp, weight = Semi)
             } else Composer(draft, { attaching = true; focus.clearFocus() }) {
                 val text = draft.string
                 guarded { draft.clearText(); if (!model.send(text, id) && draft.text.isEmpty()) draft.setTextAndPlaceCursorAtEnd(text) }
@@ -155,7 +162,8 @@ fun ChatScreen(id: ConversationId) {
         }
     }
 
-    if (confirmingPgpOff) Confirm("Turn PGP off for this chat?", "New messages will be protected in transit (TLS) and by your cloud provider, who could technically read them. Everyone in the chat sees the change.",
+    if (confirmingPgpOff) Confirm("Turn PGP off for this chat?", if (Features.GOOGLE_DRIVE) "New messages will be protected in transit (TLS) and by your cloud provider, who could technically read them. Everyone in the chat sees the change."
+        else "New messages will be signed, but not PGP-encrypted: once messages can be delivered, your cloud provider could technically read them. This version doesn't deliver messages yet.",
         listOf(DialogAction("Turn PGP off", "pgp.confirmOff", destructive = true) { scope.launch { model.setPgp(false, id) } }), onDismiss = { confirmingPgpOff = false })
     if (confirmingBlock && other != null) BlockDialog(other, "Their messages and chat invitations will be dropped without telling them. You can unblock them later.") { confirmingBlock = false }
     if (reporting) ReportSheet(other, id) { reporting = false }
@@ -198,7 +206,7 @@ private fun MenuRow(text: String, icon: Icon, tag: String, onClick: () -> Unit) 
     Row(Modifier.testTag(tag).fillMaxWidth().tap(onClick = onClick).heightIn(min = 48.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Icon(icon, 20.dp); Text(text) }
 
 @Composable
-private fun MessageList(c: Conversation, messages: List<ChatMessage>?, modifier: Modifier, onOpen: (AttachmentInfo) -> Unit) {
+private fun MessageList(c: Conversation, messages: List<ChatMessage>?, modifier: Modifier, onOpen: (ChatMessage, AttachmentInfo) -> Unit) {
     if (messages == null) return Spacer(modifier)
     // Upside down, so the list starts and stays at the newest message.
     val shown = remember(messages) { messages.asReversed() }
@@ -211,7 +219,7 @@ private fun MessageList(c: Conversation, messages: List<ChatMessage>?, modifier:
 }
 
 @Composable
-private fun MessageRow(m: ChatMessage, showSender: Boolean, onOpen: (AttachmentInfo) -> Unit) {
+private fun MessageRow(m: ChatMessage, showSender: Boolean, onOpen: (ChatMessage, AttachmentInfo) -> Unit) {
     val model = LocalModel.current
     if (m.content is MessageContent.PgpSetting) return Box(Modifier.fillMaxWidth(), Alignment.Center) {
         Text("${model.name(m.sender)} turned PGP ${if (m.content.on) "on" else "off"} for this chat", Modifier.testTag("chat.setting").clip(CircleShape).background(Color.Black.copy(alpha = 0.32f)).padding(horizontal = 12.dp, vertical = 6.dp), size = 12.sp, weight = Semi)
@@ -222,9 +230,9 @@ private fun MessageRow(m: ChatMessage, showSender: Boolean, onOpen: (AttachmentI
             is MessageContent.Text -> BoxWithConstraints(contentAlignment = if (m.outgoing) Alignment.CenterEnd else Alignment.CenterStart) {
                 Text(content.text, Modifier.testTag(if (m.outgoing) "bubble.mine" else "bubble.theirs").widthIn(max = maxWidth * 0.76f).bubble(m.outgoing).padding(horizontal = 14.dp, vertical = 10.dp), overflow = TextOverflow.Clip)
             }
-            is MessageContent.Attachment -> Row(Modifier.testTag(if (m.outgoing) "attachment.mine" else "attachment.theirs").widthIn(max = 300.dp).bubble(m.outgoing).tap("Open") { onOpen(content.info) }.padding(horizontal = 12.dp, vertical = 10.dp),
+            is MessageContent.Attachment -> Row(Modifier.testTag(if (m.outgoing) "attachment.mine" else "attachment.theirs").widthIn(max = 300.dp).bubble(m.outgoing).tap("Open") { onOpen(m, content.info) }.padding(horizontal = 12.dp, vertical = 10.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                AttachmentTile(content.info)
+                AttachmentTile(m, content.info)
                 Column(Modifier.weight(1f, fill = false)) {
                     Text(content.info.name, weight = Semi, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     Text(content.info.detail, size = 12.sp, alpha = 0.9f, maxLines = 1)
@@ -241,12 +249,12 @@ private fun Modifier.bubble(mine: Boolean) = glass(22.dp, if (mine) 0.7f else Gl
 
 /** The icon tile of an attachment card; a thumbnail for photos. */
 @Composable
-private fun AttachmentTile(info: AttachmentInfo) {
+private fun AttachmentTile(message: ChatMessage, info: AttachmentInfo) {
     val model = LocalModel.current
-    val thumbnail by produceState(AttachmentViewer.thumbnails[info.blob], info.blob) {
+    val thumbnail by produceState(AttachmentViewer.thumbnails[message.id], message.id) {
         if (value == null && info.mime.startsWith("image/")) {
-            val data = model.attachmentData(info) ?: return@produceState
-            value = withContext(Dispatchers.Default) { decodeScaled(data, 264)?.asImageBitmap() }?.also { AttachmentViewer.thumbnails.put(info.blob, it) }
+            val data = model.attachmentData(message) ?: return@produceState
+            value = withContext(Dispatchers.Default) { decodeScaled(data, 264)?.asImageBitmap() }?.also { AttachmentViewer.thumbnails.put(message.id, it) }
         }
     }
     Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Color.White.copy(alpha = 0.3f)).clearAndSetSemantics {}, Alignment.Center) {

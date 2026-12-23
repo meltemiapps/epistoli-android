@@ -59,9 +59,13 @@ fun parseUuid(s: String): UUID? = if (uuidPattern.matches(s)) UUID.fromString(s)
 val UUID.upper: String get() = toString().uppercase(Locale.ROOT)
 
 object Lamport {
-    /** Counters above this are refused on receipt: nobody writes 2^62 messages, and a value near
-     *  the top of the range would overflow the next one. */
+    /** Counters above this are refused on receipt, on iPhone too: nobody writes 2^62 messages, and a
+     *  value near the top of the range would overflow the next one. */
     const val MAX = 1L shl 62
+    /** Nor may one message jump this far ahead of the chat. A fixed maximum alone isn't enough: after a
+     *  message with the highest accepted counter, every reply would be refused, and the chat be dead. */
+    const val MAX_JUMP = 1L shl 32
+    fun accepts(local: Long, received: Long) = received in 0..MAX && received - local <= MAX_JUMP
     fun next(local: Long) = local + 1
     fun merge(local: Long, received: Long) = maxOf(local, received)
 }
@@ -135,7 +139,8 @@ data class Payload(
                     })
                 },
                 lamport = o.long("lamport").also { if (it < 0 || it > Lamport.MAX) throw WireException("lamport out of range") },
-                sentAt = o.double("sentAt"),
+                // Up to the year 9999. The sender's clock may be wrong, but it must be a date.
+                sentAt = o.double("sentAt").also { if (!it.isFinite() || it < 0 || it > 253_402_300_799.0) throw WireException("sentAt") },
                 content = Wire.content(o.optional("content") ?: throw WireException("content")),
             )
         }
@@ -221,7 +226,7 @@ object Wire {
         "attachment" -> {
             val a = o.optional("attachment") ?: throw WireException("attachment")
             MessageContent.Attachment(AttachmentInfo(
-                a.uuid("blob"), a.string("name"), a.string("mime"), a.long("size").also { if (it < 0) throw WireException("size") },
+                a.uuid("blob"), a.shortString("name", 8192), a.shortString("mime", 1024), a.long("size").also { if (it < 0) throw WireException("size") },
                 AttachmentSource.of(a.string("source")) ?: throw WireException("source"), a.string("blobSHA256")))
         }
         // Refused, so an older app never misreads a newer one.
@@ -233,6 +238,7 @@ private fun JsonObject.primitive(key: String) = this[key] as? JsonPrimitive ?: t
 fun JsonObject.optional(key: String): JsonObject? = when (val e = this[key]) { null, kotlinx.serialization.json.JsonNull -> null; is JsonObject -> e; else -> throw WireException(key) }
 fun JsonObject.optionalPrimitive(key: String): String? = when (val e = this[key]) { null, kotlinx.serialization.json.JsonNull -> null; is JsonPrimitive -> if (e.isString) e.content else throw WireException(key); else -> throw WireException(key) }
 fun JsonObject.string(key: String): String = primitive(key).takeIf { it.isString }?.content ?: throw WireException(key)
+private fun JsonObject.shortString(key: String, max: Int): String = string(key).also { if (it.toByteArray().size > max) throw WireException("$key is too long") }
 fun JsonObject.double(key: String): Double = primitive(key).takeIf { !it.isString }?.doubleOrNull ?: throw WireException(key)
 fun JsonObject.long(key: String): Long = primitive(key).takeIf { !it.isString }?.let { p ->
     p.longOrNull ?: p.doubleOrNull?.takeIf { it == Math.rint(it) && Math.abs(it) < 9e15 }?.toLong()

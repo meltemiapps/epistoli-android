@@ -1,16 +1,19 @@
 package com.meltemiapps.epistoli.messaging
 
+import android.database.SQLException
+import android.database.sqlite.SQLiteConstraintException
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.crypto.PgpPublicKey
 import com.meltemiapps.epistoli.crypto.SealedCrypto
 import com.meltemiapps.epistoli.crypto.SealedCryptoException
 import com.meltemiapps.epistoli.keys.ContactStore
 import com.meltemiapps.epistoli.keys.Identity
+import java.io.IOException
 import java.util.UUID
 
 class OutgoingAttachment(val data: ByteArray, val name: String, val mime: String, val source: AttachmentSource)
 
-enum class MessagingError { EMPTY_MESSAGE, UNKNOWN_CONVERSATION, NO_RECIPIENTS, GROUP_TOO_LARGE, ATTACHMENT_TOO_LARGE, MESSAGE_TOO_LONG }
+enum class MessagingError { EMPTY_MESSAGE, UNKNOWN_CONVERSATION, NO_RECIPIENTS, GROUP_TOO_LARGE, ATTACHMENT_TOO_LARGE, MESSAGE_TOO_LONG, OLD_IDENTITY }
 class MessagingException(val error: MessagingError) : Exception(error.name)
 
 /** What one pass over the mailbox did. */
@@ -41,7 +44,7 @@ class Messenger(
     /** The one-to-one chat with [contact], created (PGP on) if it doesn't exist yet. */
     fun directConversation(contact: Contact): Conversation {
         val id = ConversationId.direct(identity.address, contact.address) ?: throw MessagingException(MessagingError.NO_RECIPIENTS)
-        return store.create(id, null, listOf(contact.address), now())
+        return store.create(id, identity.address, null, listOf(contact.address), now())
     }
 
     /** A new group with us and [members]. The others see it when the first message arrives. */
@@ -51,7 +54,7 @@ class Messenger(
         if (addresses.size + 1 > MAX_GROUP_MEMBERS) throw MessagingException(MessagingError.GROUP_TOO_LARGE)
         val name = groupTitle(title)
         if (name.isEmpty()) throw MessagingException(MessagingError.EMPTY_MESSAGE)
-        return store.create(ConversationId.newGroup(), name, addresses.toList(), now())
+        return store.create(ConversationId.newGroup(), identity.address, name, addresses.toList(), now())
     }
 
     fun send(text: String, id: ConversationId): ChatMessage {
@@ -108,6 +111,8 @@ class Messenger(
 
     /** Members we can encrypt to: those who are contacts, with their current key. */
     private fun recipients(conversation: Conversation): List<Recipient> {
+        // The others know this chat under the address we had before: they'd refuse anything we send.
+        if (conversation.owner != identity.address) throw MessagingException(MessagingError.OLD_IDENTITY)
         val byAddress = contacts.all().associateBy { it.address }
         val list = conversation.members.mapNotNull { a -> byAddress[a]?.let { Recipient(a, PgpPublicKey.of(it.currentKey.publicKey)) } }
         if (list.isEmpty()) throw MessagingException(MessagingError.NO_RECIPIENTS)
@@ -140,6 +145,9 @@ class Messenger(
             val outcome = try {
                 if (item.kind == InboxItem.Kind.INVITATION) processInvitation(item) else process(item)
             } catch (_: WireException) { Outcome.REJECTED } catch (_: SealedCryptoException) { Outcome.REJECTED }
+            catch (_: SQLiteConstraintException) { Outcome.REJECTED }
+            // A full disk, for example: nothing is lost, and the next pass tries again.
+            catch (e: SQLException) { throw IOException("couldn't save a message", e) }
             when (outcome) {
                 Outcome.RECEIVED -> { r = r.copy(received = r.received + 1); transport.remove(item) }
                 Outcome.JOINED -> { r = r.copy(joined = r.joined + 1); transport.remove(item) }
@@ -184,6 +192,7 @@ class Messenger(
             else envelope.body.also { SealedCrypto.verify(it, envelope.signature!!, senderKey) }
         val payload = Payload.decode(body)
         if (payload.v != Payload.VERSION || payload.id != envelope.id || payload.from != envelope.from) return Outcome.REJECTED
+        if (!Lamport.accepts(store.conversation(payload.conversation)?.lamport ?: 0, payload.lamport)) return Outcome.REJECTED
         if (!accept(payload, sender, all)) return Outcome.REJECTED
 
         var attachmentData: ByteArray? = null
@@ -193,8 +202,8 @@ class Messenger(
             is MessageContent.Attachment -> {
                 if (content.info.size > MAX_ATTACHMENT_BYTES) return Outcome.REJECTED
                 val blob = transport.blob(content.info.blob, item.route) ?: return Outcome.WAITING
-                if (sha256Hex(blob) != content.info.blobSha256) return Outcome.REJECTED
-                val data = if (pgp) SealedCrypto.decrypt(blob, identity.privateKey, senderKey) else blob
+                if (blob.size > MAX_ATTACHMENT_BYTES + SEALING_ROOM || sha256Hex(blob) != content.info.blobSha256) return Outcome.REJECTED
+                val data = if (pgp) SealedCrypto.decrypt(blob, identity.privateKey, senderKey, MAX_ATTACHMENT_BYTES) else blob
                 if (data.size.toLong() != content.info.size) return Outcome.REJECTED
                 attachmentData = data
             }
@@ -208,7 +217,7 @@ class Messenger(
         val id = payload.conversation
         if (id.kind == ConversationKind.DIRECT) {
             if (payload.group != null || id.directMembers.toSet() != setOf(identity.address, sender.address)) return false
-            store.create(id, null, listOf(sender.address), now())
+            store.create(id, identity.address, null, listOf(sender.address), now())
             return true
         }
         // Membership is fixed when the group is created; later lists are ignored.
@@ -218,7 +227,7 @@ class Messenger(
         if (addresses.toSet().size != addresses.size || addresses.size > MAX_GROUP_MEMBERS ||
             identity.address !in addresses || sender.address !in addresses) return false
         introduce(group.members, all.map { it.address }.toSet())
-        store.create(id, groupTitle(group.title).ifEmpty { "Group" }, addresses.filter { it != identity.address }, now())
+        store.create(id, identity.address, groupTitle(group.title).ifEmpty { "Group" }, addresses.filter { it != identity.address }, now())
         return true
     }
 
@@ -236,5 +245,9 @@ class Messenger(
 
     private fun groupTitle(title: String) = Text.prefix(title.trimmed(), MAX_TITLE_LENGTH)
 
-    companion object { const val MAX_TITLE_LENGTH = 64 }
+    companion object {
+        const val MAX_TITLE_LENGTH = 64
+        /** What encryption and a signature may add to an attachment. */
+        const val SEALING_ROOM = 1024 * 1024
+    }
 }

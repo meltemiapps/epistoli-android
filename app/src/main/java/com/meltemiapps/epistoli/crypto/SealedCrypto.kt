@@ -70,9 +70,12 @@ object SealedCrypto {
     fun encryptHidden(plaintext: ByteArray, recipient: PgpPublicKey, signedBy: PgpPrivateKey): ByteArray =
         call { Pgpbridge.encryptAndSignHidden(plaintext, recipient.data, signedBy.data) }
 
-    /** Decrypts and requires a valid signature from [sender]. Never returns unverified plaintext. */
-    fun decrypt(ciphertext: ByteArray, key: PgpPrivateKey, sender: PgpPublicKey): ByteArray =
-        call { Pgpbridge.decryptAndVerify(ciphertext, key.data, sender.data) } ?: ByteArray(0)
+    /**
+     * Decrypts and requires a valid signature from [sender]. Never returns unverified plaintext.
+     * Refuses a message that unpacks to more than [limit] bytes: a small compressed one could fill the memory.
+     */
+    fun decrypt(ciphertext: ByteArray, key: PgpPrivateKey, sender: PgpPublicKey, limit: Int = DEFAULT_LIMIT): ByteArray =
+        (call { Pgpbridge.decryptAndVerifyLimited(ciphertext, key.data, sender.data, limit + PACKETS) } ?: ByteArray(0)).within(limit)
 
     fun sign(data: ByteArray, key: PgpPrivateKey): ByteArray = call { Pgpbridge.signDetached(data, key.data) }
 
@@ -85,5 +88,13 @@ object SealedCrypto {
     /** Encrypts with a passphrase only: Argon2 (3 passes, 4 lanes, 64 MiB) and AEAD (RFC 9580). */
     fun encrypt(plaintext: ByteArray, passphrase: String): ByteArray = call { Pgpbridge.encryptWithPassphrase(plaintext, passphrase.toByteArray()) }
 
-    fun decrypt(ciphertext: ByteArray, passphrase: String): ByteArray = call { Pgpbridge.decryptWithPassphrase(ciphertext, passphrase.toByteArray()) }
+    fun decrypt(ciphertext: ByteArray, passphrase: String): ByteArray =
+        call { Pgpbridge.decryptWithPassphraseLimited(ciphertext, passphrase.toByteArray(), DEFAULT_LIMIT + PACKETS) }.within(DEFAULT_LIMIT)
+
+    private fun ByteArray.within(limit: Int) = also { if (it.size > limit) throw SealedCryptoException.Other("too large") }
+
+    /** Enough for any message, invitation or backup. */
+    const val DEFAULT_LIMIT = 1024 * 1024
+    /** Room for the signature that is packed together with the data. */
+    private const val PACKETS = 64L * 1024
 }

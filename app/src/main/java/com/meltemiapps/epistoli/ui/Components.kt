@@ -167,10 +167,26 @@ fun Field(
 @Composable
 fun rememberSecretFieldState() = remember { TextFieldState() }
 
+/** How many passphrases are on the screen: the window is ordinary again only when the last one has gone. */
+private val secured = java.util.WeakHashMap<android.view.Window, Int>()
+
+/** While a passphrase is on screen, screenshots and the recent-apps picture are blank. */
+@Composable
+fun SecureWindow() {
+    val window = androidx.activity.compose.LocalActivity.current?.window ?: return
+    DisposableEffect(window) {
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (!com.meltemiapps.epistoli.TestHooks.isDemo) window.addFlags(flag)
+        secured[window] = (secured[window] ?: 0) + 1
+        onDispose { val left = (secured[window] ?: 1) - 1; if (left > 0) secured[window] = left else { secured.remove(window); window.clearFlags(flag) } }
+    }
+}
+
 /** Every backup passphrase field. Keyboards must not change, suggest or learn what is typed. */
 @Composable
 fun PassphraseField(passphrases: Passphrase, prompt: String, state: TextFieldState, tag: String, label: String, onDone: (() -> Unit)? = null) {
     var revealed by remember { mutableStateOf(false) }
+    SecureWindow()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Field(state, label, tag, prompt = prompt, hidden = !revealed, onDone = onDone,
             options = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = if (onDone == null) ImeAction.Done else ImeAction.Go)) {

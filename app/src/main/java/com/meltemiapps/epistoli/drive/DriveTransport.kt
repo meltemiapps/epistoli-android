@@ -108,7 +108,9 @@ class DriveTransport(
     override fun blob(id: UUID, route: String?): ByteArray? {
         val folder = route?.let { DriveRef.of(it) } ?: return null
         val file = drive.list(folder).firstOrNull { it.name == "$id$BLOB" } ?: return null
-        return drive.download(file.ref, MAX_ATTACHMENT_BYTES + SEALING_ROOM)
+        val limit = (MAX_ATTACHMENT_BYTES + Messenger.SEALING_ROOM).toLong()
+        if (file.size > limit) throw WireException("the attachment is too large")
+        return drive.download(file.ref, limit)
     }
 
     override fun inbox(): List<InboxItem> {
@@ -149,15 +151,22 @@ class DriveTransport(
     /** Once a day, deletes our own messages that everyone has had [KEEP_SECONDS] to fetch. Invitations stay, so a new phone finds its chats again. */
     private fun tidy() {
         if (now() - state.tidied < 24 * 60 * 60) return
-        for (folder in state.own.values.mapNotNull { DriveRef.of(it) }) for (f in drive.listOwn(folder)) if (now() - f.created > KEEP_SECONDS) drive.delete(f.ref)
+        for ((conversation, value) in state.own.toMap()) {
+            val folder = DriveRef.of(value) ?: continue
+            // Clearing up must never stop messages from arriving. What is left over goes another day.
+            try { for (f in drive.listOwn(folder)) if (now() - f.created > KEEP_SECONDS) drive.delete(f.ref) }
+            catch (e: DriveHttp.HttpException) { if (e.status == 404) forget(conversation) } catch (_: java.io.IOException) { }
+        }
         state.tidied = now()
         state.save()
     }
 
+    /** The person deleted our folder in Drive: the next message makes a new one and invites everyone again. */
+    private fun forget(conversation: String) { state.own -= conversation; state.invited.removeAll { it.startsWith("$conversation|") } }
+
     companion object {
         const val INVITATION = ".invite"; const val ENVELOPE = ".json"; const val BLOB = ".blob"
         const val KEEP_SECONDS = 90 * 24 * 60 * 60.0
-        private const val SEALING_ROOM = 1024L * 1024
 
         /** Onboarding: makes the door, whose link becomes the person's address. */
         fun createDoor(drive: DriveFiles): TransportAddress = drive.shareByLink(drive.createFolder("door-${UUID.randomUUID()}")).address

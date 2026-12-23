@@ -19,7 +19,9 @@ import java.util.UUID
  * [token] gives an access token for the signed-in person (drive.file scope only). [apiKey] is the app's
  * own key, for reading folders shared by link. A person's token is never used on someone else's folder.
  */
-class DriveHttp(private val token: () -> String, private val apiKey: String, private val base: String = "https://www.googleapis.com") : DriveFiles {
+class DriveHttp(private val token: () -> String, private val apiKey: String, private val base: String = "https://www.googleapis.com",
+    /** Our package name and signing certificate (SHA-1, hex). Google wants both when the key is limited to this app. */
+    private val app: Pair<String, String>? = null) : DriveFiles {
     class HttpException(val status: Int) : IOException("Drive answered $status")
 
     override fun createFolder(name: String): DriveRef =
@@ -73,7 +75,10 @@ class DriveHttp(private val token: () -> String, private val apiKey: String, pri
         try {
             c.requestMethod = method; c.connectTimeout = 15_000; c.readTimeout = 60_000; c.instanceFollowRedirects = false; c.useCaches = false
             c.setRequestProperty("User-Agent", Brand.ASCII_NAME)
-            if (own) c.setRequestProperty("Authorization", "Bearer ${token()}") else c.setRequestProperty("X-Goog-Api-Key", apiKey)
+            if (own) c.setRequestProperty("Authorization", "Bearer ${token()}") else {
+                c.setRequestProperty("X-Goog-Api-Key", apiKey)
+                app?.let { (name, certificate) -> c.setRequestProperty("X-Android-Package", name); c.setRequestProperty("X-Android-Cert", certificate) }
+            }
             ref?.key?.let { c.setRequestProperty("X-Goog-Drive-Resource-Keys", "${ref.id}/$it") }
             if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", type); c.setFixedLengthStreamingMode(body.size); c.outputStream.use { it.write(body) } }
             val status = c.responseCode

@@ -4,7 +4,7 @@
 #
 # Usage: scripts/secret_scan.sh [<commit-range>]
 #   Scans every tracked file, plus the messages and author/committer lines of the commits in
-#   <commit-range> (default: all commits not yet on origin/main).
+#   <commit-range> (default: all commits not yet on origin/main, or the whole history before the first push).
 #
 # It looks for:
 #   - email addresses (any domain can be an Apple ID), except the noreply addresses we use on purpose
@@ -21,6 +21,9 @@ RANGE="${1:-}"
 if [[ -z "$RANGE" ]]; then
   if git rev-parse -q --verify origin/main >/dev/null; then RANGE="origin/main..HEAD"; else RANGE="HEAD"; fi
 fi
+
+# A range git can't read would look like "nothing found".
+git rev-list "$RANGE" -- >/dev/null 2>&1 || { echo "secret_scan: can't read the commits in $RANGE" >&2; exit 1; }
 
 EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 # Addresses that are meant to be public: GitHub noreply identities, Claude's co-author line, the
@@ -51,7 +54,7 @@ while IFS= read -r f; do
 done < <(git ls-files)
 
 # 2. Commit messages, authors and committers of the commits being published.
-meta="$(git log --format='%H%n%an <%ae>%n%cn <%ce>%n%B' "$RANGE" 2>/dev/null || true)"
+meta="$(git log --format='%H%n%an <%ae>%n%cn <%ce>%n%B' "$RANGE" --)"
 hits="$(printf '%s\n' "$meta" | grep -E "$EMAIL" | grep -v -E "$EMAIL_OK" || true)"
 [[ -n "$hits" ]] && report "email address in commit metadata ($RANGE):"$'\n'"$hits"
 hits="$(printf '%s\n' "$meta" | grep -v -E '^[0-9a-f]{40}$' | grep -E "$UDID|$DEVICE" || true)"
@@ -61,8 +64,10 @@ hits="$(printf '%s\n' "$meta" | grep -v -E '^[0-9a-f]{40}$' | grep -E "$UDID|$DE
 if command -v gitleaks >/dev/null; then
   gitleaks git --no-banner --redact --log-opts="$RANGE" . >/dev/null 2>&1 \
     || report "gitleaks found a secret in $RANGE (run: gitleaks git --redact --log-opts=\"$RANGE\" -v .)"
+elif [[ "${EPISTOLI_CI:-}" == 1 ]]; then
+  echo "secret_scan: gitleaks isn't on this runner; its rules were checked before the push"
 else
-  echo "secret_scan: gitleaks not installed; skipped the secret rules (brew install gitleaks)"
+  report "gitleaks isn't installed, so secrets can't be looked for (brew install gitleaks)"
 fi
 
 [[ $fail -eq 0 ]] && echo "secret_scan: OK ($RANGE)"

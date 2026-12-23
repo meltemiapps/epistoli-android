@@ -163,6 +163,7 @@ class WireFormatTest {
         fun bad(from: String, to: String) { assertTrue(from, from in json); throws<WireException> { Payload.decode(json.replace(from, to).toByteArray()) } }
         bad("\"type\":\"text\"", "\"type\":\"voice\"")
         bad("\"lamport\":4", "\"lamport\":-1")
+        assertTrue(Lamport.accepts(0, Lamport.MAX_JUMP) && Lamport.accepts(9, 1) && !Lamport.accepts(0, Lamport.MAX_JUMP + 1) && !Lamport.accepts(Lamport.MAX, Lamport.MAX + 1))
         bad("\"lamport\":4", "\"lamport\":18446744073709551615")   // would overflow the stored counter
         bad("\"lamport\":4", "\"lamport\":9223372036854775807")
         for (junk in listOf("", "[]", "{", "null", "{}", "[".repeat(5000))) throws<WireException> { Payload.decode(junk.toByteArray()) }

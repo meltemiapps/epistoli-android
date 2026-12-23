@@ -47,7 +47,7 @@ class FlowTest {
     @Before fun launch() { Environment.erase(context, options); context.getSharedPreferences("app.uitest", 0).edit().clear().commit(); switch(options); open() }
     private fun open() { activity = ActivityScenario.launch(MainActivity::class.java) }
     private fun switch(o: Environment.Options) = runBlocking { withContext(Dispatchers.Main) { app.router.clear(); app.model.offerBackup = false; app.model.switchTo(o) } }
-    @After fun close() { activity.close(); phones.forEach { it.close() }; root.deleteRecursively() }
+    @After fun close() { activity.close(); phones.forEach { it.close() }; root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
 
     // Helpers
 
@@ -64,7 +64,12 @@ class FlowTest {
     private fun scrolls(tag: String) = node(tag).let { n -> try { n.performScrollTo() } catch (_: AssertionError) { n } }
     /** Waits until it can be seen: the keyboard may still be moving the page. */
     private fun visible(tag: String): SemanticsNodeInteraction { await(tag); until("$tag can be seen") { scrolls(tag).isDisplayed() }; return node(tag) }
-    private fun tap(tag: String) { visible(tag).performClick() }
+    /** Waits until it can be pressed and has stopped moving: on a busy computer a tap can otherwise land where it was. */
+    private fun tap(tag: String) {
+        visible(tag); var last: androidx.compose.ui.geometry.Rect? = null
+        until("$tag is enabled and still") { val n = node(tag).fetchSemanticsNode(); val now = n.boundsInRoot; val still = now == last; last = now; Thread.sleep(300); still && SemanticsProperties.Disabled !in n.config }
+        visible(tag).performClick()
+    }
     private fun type(tag: String, text: String) { await(tag); scrolls(tag).performTextReplacement(text) }
     private fun sees(text: String) = until("“$text” is shown") { ui.onAllNodesWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     private fun never(text: String) = ui.onAllNodesWithText(text, substring = true, useUnmergedTree = true).assertCountEquals(0)
@@ -141,7 +146,7 @@ class FlowTest {
     @Test fun pgpOffAndOn() {
         val nikos = withNikos(scanned = true)
         await("badge.verified"); tap("contact.message"); sees("Keys checked by QR code"); tap("chat.pgp"); await("pgp.confirmOff"); tap("dialog.cancel"); gone("dialog"); sees("End-to-end encrypted")
-        tap("chat.pgp"); tap("pgp.confirmOff"); sees("PGP off: protected in transit"); sees("You turned PGP off for this chat"); send("Open"); sees("Encrypted in transit only")
+        tap("chat.pgp"); tap("pgp.confirmOff"); sees("PGP off: messages are signed"); await("banner.notdelivered"); sees("You turned PGP off for this chat"); send("Open"); sees("Encrypted in transit only")
         ui.waitUntil(10_000) { nikos.messenger.receive().received > 0 }; val chat = nikos.chat(phonesMe(nikos))
         ui.waitUntil(10_000) { nikos.messenger.receive(); nikos.messages(chat).size == 2 }
         nikos.messenger.setPgp(true, chat); sees("Nikos turned PGP on for this chat"); sees("PGP on: only the people")
@@ -196,8 +201,8 @@ class FlowTest {
         tap("chat.attach"); await("attach.sheet"); sees("encrypted on your phone before it leaves"); tap("attach.cancel"); gone("attach.sheet")
         tap("chat.attach"); answering(MediaStore.ACTION_PICK_IMAGES, file("holiday.jpg", photo)) { tap("attach.photos") }; await("attachment.mine"); sees("from Photos")
         ui.waitUntil(10_000) { nikos.messenger.receive().received == 1 }
-        val info = (nikos.messages(chat).single().content as MessageContent.Attachment).info
-        assertArrayEquals(photo, nikos.env.conversations.attachmentData(info.blob)); assertTrue(info.name, info.name.startsWith("Photo-") && info.name.endsWith(".jpg"))
+        val sent = nikos.messages(chat).single(); val info = (sent.content as MessageContent.Attachment).info
+        assertArrayEquals(photo, nikos.env.conversations.attachmentData(sent.id)); assertTrue(info.name, info.name.startsWith("Photo-") && info.name.endsWith(".jpg"))
         tap("attachment.mine"); await("photo.viewer"); tap("photo.close"); gone("photo.viewer")
         tap("chat.attach"); answering(Intent.ACTION_OPEN_DOCUMENT, file("recipe.pdf", "%PDF-1.7".toByteArray())) { tap("attach.files") }; sees("recipe.pdf"); sees("from Files")
         // Another app opens documents, from one decrypted copy it is lent.
@@ -240,6 +245,32 @@ class FlowTest {
         await("restore.found"); await("onboarding.terms"); type("restore.passphrase", "harbor lanturn velvet "); await("restore.passphrase.unrecognized"); sees("Word 2 isn't in the word list"); tap("restore.go"); await("restore.error")
         type("restore.passphrase", words.replaceFirstChar { it.uppercase() }); tap("restore.go"); await("chat.Nikos"); assertEquals(key, app.model.identity!!.fingerprint)
         tap("chats.settings"); sees("Backed up ")
+    }
+
+    /** The backup is looked at before the only other copy of the key goes. */
+    @Test fun neverErasesWithoutTheBackup() {
+        withNikos(); back(); backUp(); val file = File(backupFolder, "KeyBackup.pgp"); val good = file.readBytes(); val key = app.model.identity!!.fingerprint
+        tap("settings.backup.erase"); tap("settings.backup.confirmErase"); type("erase.field", "ERASE")
+        for ((broken, says) in listOf(null to "can't be found", "a letter, not a backup, but a long one".toByteArray() + good to "isn't a", good.clone().also { it[good.size - 1] = (it[good.size - 1] + 1).toByte() } to "has changed")) {
+            if (broken == null) file.delete() else file.writeBytes(broken)
+            tap("erase.go"); sees(says); sees("Nothing was erased"); assertEquals(key, app.model.environment!!.identities.load()!!.fingerprint)
+        }
+        file.writeBytes(good); tap("erase.go"); await("restore.found")
+    }
+
+    /** Passphrases can't be captured: on every screen that has one, and until the last has gone. */
+    @Test fun passphraseScreensAreSecret() {
+        fun secret() = java.util.concurrent.atomic.AtomicBoolean().also { r -> activity.onActivity { r.set(it.window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0) } }.get()
+        fun expect(yes: Boolean) { ui.waitForIdle(); ui.waitUntil(5000) { secret() == yes } }
+        onboard(); expect(false); backUp(); expect(false)
+        tap("settings.backup.restore"); await("restore.passphrase"); expect(true); back(); expect(false)
+        tap("settings.backup.change"); await("backup.words"); expect(true); ui.onNodeWithText("My own").performClick(); await("backup.own"); expect(true); ui.onNodeWithText("Suggested words").performClick(); await("backup.words"); expect(true); back(); expect(false)
+        reinstall(); expect(false); tap("welcome.restore"); await("restore.passphrase"); expect(true); tap("welcome.back"); expect(false); tap("welcome.useKey"); await("chats.qr")
+    }
+
+    /** A new phone without a backup has a new address, so it looks like a second person with the same name. */
+    @Test fun aSecondContactWithTheSameNameIsPointedOut() {
+        withNikos(); back(); val other = phone("nikos"); paste(other.code()); await("result.namesake"); sees("You already have a contact named Nikos"); type("result.name", "Someone else"); gone("result.namesake"); back()
     }
 
     @Test fun startFreshInsteadOfRestoring() {

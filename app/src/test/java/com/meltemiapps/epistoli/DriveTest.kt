@@ -84,6 +84,16 @@ class DriveTransportTest {
         assertEquals(before + 1, drive.downloads)
     }
 
+    /** Clearing up our own old files must never stop anyone's messages, and a folder that was deleted is made again. */
+    @Test fun aFolderDeletedInDriveDoesNotStopMessages() {
+        a.send(b); b.joinAll(); b.send(a); a.joinAll(); assertEquals(1, a.ids().size)
+        val folder = drive.items.entries.first { it.value.owner == "a" && it.value.name.startsWith("c-") }.key
+        drive.items.keys.removeAll { it == folder || drive.items[it]?.parent == folder }
+        drive.clock += 2 * 24 * 60 * 60
+        assertEquals(1, a.ids().size); a.restart()
+        val id = a.send(b); b.joinAll(); assertTrue(id in b.ids())
+    }
+
     @Test fun blobsComeFromTheSendersFolder() {
         val chat = ConversationId.direct(a.address, b.address)!!; val blob = UUID.randomUUID()
         a.send(b); a.transport.putBlob(ByteArray(3000) { 7 }, blob, chat); b.joinAll()
@@ -138,7 +148,7 @@ class DriveHttpTest {
                     }
                 } catch (_: IOException) { }
             }
-            test(DriveHttp({ "person-token" }, "app-key", "http://127.0.0.1:${server.localPort}"), seen)
+            test(DriveHttp({ "person-token" }, "app-key", "http://127.0.0.1:${server.localPort}", "com.example.app" to "AB12"), seen)
             worker.join(2000)
         }
     }
@@ -148,7 +158,7 @@ class DriveHttpTest {
         val made = d.createFolder("c-1"); assertEquals(DriveRef("made-12345678", "k-1"), d.shareByLink(made))
         d.list(folder); assertEquals("data", String(d.download(folder, 10)!!))
         for (r in seen.take(3)) { assertEquals("Bearer person-token", r.headers["authorization"]); assertNull(r.headers["x-goog-api-key"]) }
-        for (r in seen.drop(3)) { assertNull("a person's token never goes to someone else's folder", r.headers["authorization"]); assertEquals("app-key", r.headers["x-goog-api-key"]); assertEquals("folder-1234567/res-key", r.headers["x-goog-drive-resource-keys"]) }
+        for (r in seen.drop(3)) { assertNull("a person's token never goes to someone else's folder", r.headers["authorization"]); assertEquals("app-key", r.headers["x-goog-api-key"]); assertEquals("com.example.app", r.headers["x-android-package"]); assertEquals("AB12", r.headers["x-android-cert"]); assertEquals("folder-1234567/res-key", r.headers["x-goog-drive-resource-keys"]) }
         assertTrue(seen[1].body.contains("\"allowFileDiscovery\":false") && seen[1].body.contains("\"role\":\"reader\"") && seen[1].body.contains("\"type\":\"anyone\""))
         assertTrue(seen.all { it.headers["user-agent"] == "Epistoli" })
     }

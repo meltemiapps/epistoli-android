@@ -5,6 +5,7 @@ import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.crypto.SealedCrypto
 import com.meltemiapps.epistoli.crypto.SealedCryptoException
 import com.meltemiapps.epistoli.keys.*
+import com.meltemiapps.epistoli.messaging.*
 import com.meltemiapps.epistoli.storage.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -81,7 +82,7 @@ class StorageTest {
 
     @Test fun databaseIsEncryptedAndAWrongKeyNeverDestroysIt() {
         val file = File(context.cacheDir, "db-${UUID.randomUUID()}/x.sqlite"); val key = ByteArray(32) { 7 }
-        SealedDatabase.open(file, key).use { it.execute("INSERT INTO conversation (id, title, pgp, lamport, createdAt, lastActivity) VALUES ('c','a very secret title',1,0,0,0)") }
+        SealedDatabase.open(file, key).use { it.execute("INSERT INTO conversation (id, owner, title, pgp, lamport, createdAt, lastActivity) VALUES ('c','x:y','a very secret title',1,0,0,0)") }
         val bytes = file.readBytes()
         assertTrue(bytes.isNotEmpty() && !bytes.contains("SQLite format") && !bytes.contains("secret title") && !bytes.contains("CREATE TABLE"))
         throws<SealedStorageException> { SealedDatabase.open(file, ByteArray(32) { 8 }) }
@@ -105,7 +106,7 @@ class StorageTest {
         Phone("Μαρία", root).use { a -> Phone("Νίκος", root).use { b ->
             befriend(a, b)
             a.messenger.send("the spare key is under the blue pot", a.chat(b)); b.messenger.receive()
-            a.env.backups.save(a.env.keyBackup.seal(a.contents(), DemoData.PASSPHRASE)); a.env.ledger.record(a.contents())
+            a.env.keyBackup.seal(a.contents(), DemoData.PASSPHRASE).let { a.env.backups.save(it); a.env.ledger.record(a.contents(), it) }
             for (p in listOf(a, b)) {
                 val (found, files) = LeakScanner(p.me).find(context.dataDir)
                 assertTrue("$found", found.isEmpty()); assertTrue(files > 5)
@@ -113,6 +114,34 @@ class StorageTest {
             for (f in context.dataDir.walkTopDown().filter { it.isFile }) { val data = f.readBytes(); for (s in listOf("blue pot", "Νίκος", DemoData.PASSPHRASE)) assertFalse("$s in $f", data.contains(s) && !f.path.contains("/code_cache/")) }
         } }
     }
+
+    /** As shipped: nothing is delivered, so nothing may lie around outside the database either, PGP on or off. */
+    @Test fun undeliveredMessagesAreOnlyInTheDatabase() {
+        val o = Environment.Options("test-${UUID.randomUUID()}"); val env = Environment.open(context, o)
+        try { Phone("Nikos").use { nikos ->
+            val me = env.identities.create("Eleni"); val m = Messenger(me, env.contacts, env.conversations, env.transport(me))
+            val chat = m.directConversation(env.contacts.offer(ContactCodec.read(nikos.code(), KeySource.SCANNED_IN_PERSON), me).first).id
+            for (pgp in listOf(true, false)) {
+                m.setPgp(pgp, chat); m.send("plain words 7391", chat)
+                m.send(OutgoingAttachment("attached words 7391 ".repeat(5000).toByteArray(), "note7391.txt", "text/plain", AttachmentSource.FILES), chat)
+            }
+            assertEquals(6, env.conversations.messages(chat).size); assertEquals(ReceiveReport(), m.receive())
+            val files = File(context.noBackupFilesDir, o.name).walkTopDown().filter { it.isFile }.toList()
+            assertEquals(emptyList<String>(), files.map { it.name }.filterNot { it.startsWith("store.sqlite") || it in listOf("database-key.wrapped", "identity.wrapped") })
+            for (f in context.dataDir.walkTopDown().filter { it.isFile && "/code_cache/" !in it.path }) assertFalse(f.path, f.readBytes().contains("words 7391") || f.readBytes().contains("note7391"))
+        } } finally { env.erase() }
+    }
+
+    /** Stopped between replacing the key and the contacts: the next start finishes, so they always belong together. */
+    @Test fun aRestoreCutShortIsFinishedAtTheNextStart(): Unit = Phone("Old").use { old -> Phone("New").use { p ->
+        Phone("Nikos").use { old.add(it) }; Phone("Stranger").use { p.add(it) }
+        p.env.beginRestoring(old.contents()); p.env.identities.restore("Old", old.me.address, old.me.mailbox, old.me.privateKey); p.env.close()
+        repeat(2) {
+            p.env = Environment.open(context, p.options)
+            assertEquals(old.me.fingerprint, p.env.identities.load()!!.fingerprint); assertEquals(listOf("Nikos"), p.env.contacts.all().map { c -> c.displayName })
+            if (it == 0) p.env.close()
+        }
+    } }
 
     @Test fun launchStates() {
         assertEquals(LaunchState.ONBOARDING, LaunchState.of(true, false))
@@ -208,7 +237,8 @@ class BackupTest {
         assertEquals(old.env.contacts.all().associateBy { it.id }, new.env.contacts.all().associateBy { it.id })
         assertTrue(new.env.contacts.all().any { it.isBlocked } && new.env.contacts.all().any { it.keys.size == 2 && it.needsKeyChangeWarning })
         // Both now hold the same thing, so the ledger calls the backup up to date.
-        new.env.ledger.record(KeyBackupContents(me, new.env.contacts.all()), 5.0)
+        new.env.ledger.record(KeyBackupContents(me, new.env.contacts.all()), sealed, 5.0)
+        assertTrue(new.env.ledger.matches(sealed)); assertFalse(new.env.ledger.matches(sealed + 1))
         assertEquals(KeyBackupLedger.Status.UpToDate(5.0), new.env.ledger.status(old.contents()))
     } }
 
@@ -223,10 +253,26 @@ class BackupTest {
         backup.open(backup.seal(p.contents(), "Don't panic, it's 42"), curly)
     }
 
+    @Test fun aBackupThatCannotBeRestoredIsRefusedBeforeAnythingChanges(): Unit = phone().use { p ->
+        val c = p.env.contacts.all()
+        for (bad in listOf(c + c[0].copy(id = UUID.randomUUID()), c + c[0].copy(address = IdentityStore.newLoopbackAddress()), c + c[0].copy(id = UUID.randomUUID(), address = p.me.address)))
+            throws<KeyBackupException.Damaged> { backup.open(backup.seal(KeyBackupContents(p.me, bad), passphrase), passphrase) }
+    }
+
+    @Test fun onlyBackupsAreEverReplacedOrDeleted(): Unit = phone().use { p ->
+        val sealed = backup.seal(p.contents(), passphrase)
+        assertTrue(KeyBackup.looksLikeBackup(sealed) && KeyBackup.looksLikeBackup(backup.seal(p.contents(), passphrase, Passphrase.Normalization.LEGACY)))
+        for (other in listOf("%PDF-1.7 " + "x".repeat(99), "é".repeat(50), "Καλημέρα ".repeat(9), "EPKB")) assertFalse(KeyBackup.looksLikeBackup(other.toByteArray()))
+        val file = File(context.cacheDir, "opened/letter.pdf").apply { parentFile!!.mkdirs(); writeText("%PDF-1.7 " + "x".repeat(99)) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", file); val before = file.readBytes(); var writing = false
+        throws<KeyBackupException.NotABackup> { BackupFile(context).write(uri, sealed) { writing = true } }
+        assertFalse(writing); assertArrayEquals(before, file.readBytes()); file.delete()
+    }
+
     @Test fun ledgerNoticesChanges(): Unit = phone().use { p ->
         val l = p.env.ledger
         assertEquals(KeyBackupLedger.Status.None, l.status(p.contents()))
-        l.record(p.contents(), 9.0); assertEquals(KeyBackupLedger.Status.UpToDate(9.0), l.status(p.contents()))
+        l.record(p.contents(), ByteArray(9), 9.0); assertEquals(KeyBackupLedger.Status.UpToDate(9.0), l.status(p.contents()))
         val c = p.env.contacts.all().first(); p.env.contacts.setBlocked(c.id, !c.isBlocked)
         assertEquals(KeyBackupLedger.Status.OutOfDate(9.0), l.status(p.contents()))
         l.clear(); assertEquals(KeyBackupLedger.Status.None, l.status(p.contents()))

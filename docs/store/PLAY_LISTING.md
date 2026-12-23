@@ -99,7 +99,7 @@ Category: **Social networking, forums, blogs and UGC sharing**, or "All other ap
 | Can users block other users? | Yes |
 | Can users report other users or content? | Yes, by email from any chat or contact |
 | Is the chat moderated? | No. It's end-to-end encrypted |
-| Are interactions limited to invited friends? | Yes. Only people who scanned each other's code |
+| Are interactions limited to invited friends? | **No**, to be exact: you add people by scanning or pasting their code, and a group also introduces its members to each other, so someone can meet a person they didn't invite. There is no search, no directory and no way for a stranger to write first |
 | Does it share the user's location with other users? | No |
 | Can users buy digital goods? | No |
 | Is it a web browser, a search engine, a news or an educational app? | No |
@@ -109,7 +109,7 @@ Category: **Social networking, forums, blogs and UGC sharing**, or "All other ap
 | Declaration | Answer |
 |---|---|
 | Ads | No |
-| App access | All of the app can be used without a login. In the note for the reviewer: "Messaging needs two phones that scan each other's QR code." |
+| App access | All of the app can be used without a login. In the note for the reviewer: "To add a contact, scan or paste the code of a second phone. Version 1.0.0 doesn't deliver messages to the other phone yet; every chat says so." |
 | Target audience | 13 and over. Choosing younger groups brings in Google's Families rules |
 | News, health, financial features, government | None |
 | Advertising ID | Not used. The permission isn't in the app |

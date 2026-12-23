@@ -25,7 +25,7 @@ class Environment private constructor(
     /** Where things live. Tests and demo data use their own names, so they never touch a real identity. */
     class Options(
         val name: String = "main",
-        /** The loopback transport's folder, shared by two "phones" in tests. */
+        /** Tests and demo data: the loopback transport's folder, shared by two "phones". Without it nothing is delivered. */
         val loopbackRoot: File? = null,
         /** Keeps the sealed backup in this folder instead of a file the person chooses. */
         val backupFolder: File? = null,
@@ -37,15 +37,36 @@ class Environment private constructor(
     val ledger = KeyBackupLedger(secrets)
     val passphrases = passphrases(context)
     val keyBackup = KeyBackup(passphrases)
-    val loopbackRoot = options.loopbackRoot ?: File(folder(context, options), "Loopback")
     /** The person's chosen backup file; null when the backup is kept in a folder (tests, demo). */
     val backupFile: BackupFile? = if (options.backupFolder == null) BackupFile(context) else null
     val backups: KeyBackupStore = options.backupFolder?.let { FolderKeyBackupStore(it) } ?: backupFile!!
     val keyProtection get() = wrapper.protection()
 
-    fun transport(identity: Identity): Transport = LoopbackTransport(loopbackRoot, identity.address)
+    fun transport(identity: Identity): Transport = options.loopbackRoot?.let { LoopbackTransport(it, identity.address) } ?: NoTransport()
+
+    /**
+     * Replaces the identity and the contacts with a backup's. They are kept in two places, so what is
+     * about to happen is written down first (wrapped, like the identity): if the app is stopped halfway,
+     * the next start finishes it, and one person's key never ends up with another's contacts.
+     */
+    fun restore(contents: KeyBackupContents): Identity {
+        secrets.set(RESTORING, wrapper.wrap(contents.encoded()))
+        return KeyBackup.restore(contents, identities, contacts).also { secrets.delete(RESTORING) }
+    }
+
+    private fun finishRestoring() {
+        val wrapped = secrets.data(RESTORING) ?: return
+        KeyBackup.restore(KeyBackupContents.decode(wrapper.unwrap(wrapped)), identities, contacts)
+        secrets.delete(RESTORING)
+    }
+
+    /** Tests: as if the app had been stopped just after a restore began. */
+    fun beginRestoring(contents: KeyBackupContents) = secrets.set(RESTORING, wrapper.wrap(contents.encoded()))
 
     fun close() = database.close()
+
+    /** Tests: makes one stored message unreadable. */
+    fun damage(message: java.util.UUID) = database.execute("UPDATE message SET content = '{' WHERE id = ?", message.toString().uppercase(java.util.Locale.ROOT))
 
     /** Erases everything this app keeps on the device. The backup file, wherever the person keeps it, stays. */
     fun erase() {
@@ -58,6 +79,7 @@ class Environment private constructor(
         fun passphrases(context: Context): Passphrase = sharedPassphrases
             ?: Passphrase(context.assets.open("eff_large_wordlist.txt").bufferedReader().use { it.readText() }).also { sharedPassphrases = it }
 
+        private const val RESTORING = "restore.pending"
         private fun folder(context: Context, o: Options) = File(context.noBackupFilesDir, o.name)
         private fun alias(o: Options) = "wrapping-key.${o.name}"
 
@@ -66,7 +88,9 @@ class Environment private constructor(
             val secrets = FileSecretStore(File(folder, "secrets"))
             val wrapper = KeystoreKeyWrapper(context, alias(options))
             val database = SealedDatabase.open(File(folder, "store.sqlite"), DatabaseKeyProvider(secrets, wrapper).key())
-            return Environment(context, options, wrapper, secrets, database, InstallMarker(context, File(folder, "install-marker")))
+            val environment = Environment(context, options, wrapper, secrets, database, InstallMarker(context, File(folder, "install-marker")))
+            try { environment.finishRestoring() } catch (e: Exception) { database.close(); throw e }
+            return environment
         }
 
         fun erase(context: Context, options: Options) {
@@ -126,7 +150,7 @@ class BackupFile(private val context: Context) : KeyBackupStore {
     private val prefs by lazy { context.getSharedPreferences("backup", Context.MODE_PRIVATE) }
     val uri: Uri? get() = prefs.getString("uri", null)?.toUri()
 
-    /** Remembers the file, and keeps access to it after a restart. */
+    /** Remembers the file, and keeps access to it after a restart. Only for a file that is known to be our backup. */
     fun choose(uri: Uri) {
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         val old = this.uri
@@ -140,24 +164,33 @@ class BackupFile(private val context: Context) : KeyBackupStore {
 
     fun forget() = prefs.edit(commit = true) { remove("uri") }
 
-    override fun fetch(): ByteArray? {
-        val uri = uri ?: return null
+    override fun fetch(): ByteArray? = uri?.let { read(it) }
+
+    /** Null if it's gone or empty. Doesn't remember the file. */
+    fun read(uri: Uri): ByteArray? {
         return try {
             context.contentResolver.openInputStream(uri)?.use { it.readNBytesCompat(KeyBackup.MAX_BYTES + 1) }?.takeIf { it.isNotEmpty() }
         } catch (_: java.io.FileNotFoundException) { null } catch (_: SecurityException) { null } catch (_: IllegalArgumentException) { null }
     }
 
-    override fun save(sealed: ByteArray) {
-        val uri = uri ?: throw IOException("no backup file chosen")
+    override fun save(sealed: ByteArray, writing: () -> Unit) = write(uri ?: throw IOException("no backup file chosen"), sealed, writing)
+
+    /** Replaces an empty file or an earlier backup, never anything else. [writing] is called when the old content is about to go. */
+    fun write(uri: Uri, sealed: ByteArray, writing: () -> Unit) {
+        val present = read(uri)
+        if (present != null && !KeyBackup.looksLikeBackup(present)) throw KeyBackupException.NotABackup()
+        writing()
         try {
             // "wt": a shorter backup must not leave the end of a longer one behind.
             (context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("the file can't be opened")).use { it.write(sealed) }
         } catch (e: SecurityException) { throw IOException("the app no longer has access to the backup file", e) }
-        if (fetch()?.contentEquals(sealed) != true) throw IOException("the file couldn't be checked after saving")
+        if (read(uri)?.contentEquals(sealed) != true) throw IOException("the file couldn't be checked after saving")
     }
 
     override fun delete() {
         val uri = uri ?: return
+        val present = read(uri)
+        if (present != null && !KeyBackup.looksLikeBackup(present)) throw KeyBackupException.NotABackup()
         val gone = try { DocumentsContract.deleteDocument(context.contentResolver, uri) } catch (_: java.io.FileNotFoundException) { true }
             catch (e: SecurityException) { throw IOException("the app no longer has access to the backup file", e) }
             catch (e: RuntimeException) { throw IOException(e.message, e) }

@@ -15,8 +15,8 @@ fun interface InvitationSealer { fun seal(recipient: TransportAddress, invitatio
 
 /**
  * Moves sealed envelopes and blobs between phones. It never sees plaintext when PGP is on. The same
- * interface as on iPhone: [LoopbackTransport] here, CloudKit there, Google Drive on both later
- * (docs/DRIVE_TRANSPORT.md). Calls may block and are never made on the main thread.
+ * interface as on iPhone: CloudKit there, [NoTransport] here for now, Google Drive
+ * on both later (docs/DRIVE_TRANSPORT.md), and [LoopbackTransport] in tests. Calls may block and are never made on the main thread.
  */
 interface Transport {
     /** Makes sure every recipient can receive messages in the conversation, inviting new ones. */
@@ -65,6 +65,22 @@ class LoopbackLayout(root: File) {
             return if (stem == fileName || stem != Text.lower(stem)) null else parseUuid(stem)
         }
     }
+}
+
+/**
+ * This version delivers nothing: messages stay in the encrypted database, as every chat says. No copy is
+ * kept anywhere else, which matters for a chat with PGP off, whose messages would be readable in it.
+ */
+class NoTransport : Transport {
+    override fun prepare(conversation: ConversationId, recipients: List<TransportAddress>, mailboxes: Map<TransportAddress, MailboxId>, sealer: InvitationSealer) {}
+    override fun deliver(envelope: ByteArray, id: UUID, conversation: ConversationId, recipients: List<TransportAddress>) {}
+    override fun putBlob(data: ByteArray, id: UUID, conversation: ConversationId) {}
+    override fun blob(id: UUID, route: String?): ByteArray? = null
+    override fun inbox(): List<InboxItem> = emptyList()
+    override fun remove(item: InboxItem) {}
+    override fun reject(item: InboxItem) {}
+    override fun retryRejected() {}
+    override fun join(invitation: Invitation) {}
 }
 
 /** A folder on this device. For development and tests: two apps on one shared folder can message each other. */

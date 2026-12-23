@@ -3,12 +3,19 @@ package com.meltemiapps.epistoli.soak
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Until
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.regex.Pattern
 
-/** Uses the app for 15 minutes (or `minutes`), over and over, and fails if it stops or its memory keeps growing. */
+/**
+ * Uses the app for 15 minutes (or `minutes`), over and over, and fails if it stops or its memory keeps growing.
+ * "Dimitra" (TestHooks) answers each message, every third time with a photo too, so messages and
+ * attachments are received, checked, stored and shown all the while.
+ */
 @RunWith(AndroidJUnit4::class)
 class SoakTest {
     private val d = Driver()
@@ -21,9 +28,22 @@ class SoakTest {
     }
     private fun List<Int>.median() = sorted()[size / 2]
 
+    /** Through Android's own file picker, as a person would. */
+    private fun sendFile() {
+        d.tap("chat.attach"); d.tap("attach.files")
+        val name = By.text(FILE)
+        if (d.device.wait(Until.findObject(name), 4000) == null) {
+            (d.device.wait(Until.findObject(By.desc(Pattern.compile("Show roots|.*menu.*"))), 5000) ?: throw AssertionError("no file picker")).click()
+            (d.device.wait(Until.findObject(By.text("Downloads")), 5000) ?: throw AssertionError("no Downloads")).click()
+        }
+        (d.device.wait(Until.findObject(name), 10_000) ?: throw AssertionError("the file isn't in the picker")).click()
+        assertTrue("the file wasn't sent", d.has("attachment.mine", 20_000))
+    }
+
     @Test fun soak() {
         val minutes = d.arguments.getString("minutes")?.toDouble() ?: 15.0
-        d.shell("logcat -c"); d.start("demo.data"); d.find("chats.qr")
+        d.shell("logcat -c"); d.start("demo.data", "demo.partner"); d.find("chats.qr")
+        d.shell("cp /system/fonts/Roboto-Regular.ttf /sdcard/Download/$FILE"); var received = 0; var sent = 0
         val pid = d.pid; val start = System.currentTimeMillis(); val samples = mutableListOf<Sample>(); var round = 0
         val log = File(InstrumentationRegistry.getInstrumentation().context.filesDir, "soak.csv").apply { writeText("minutes,total_kb,java_kb,native_kb,round\n") }
         while (System.currentTimeMillis() - start < minutes * 60_000) {
@@ -31,6 +51,11 @@ class SoakTest {
             d.tap("chat.Alex"); d.type("chat.field", "Message $round, γεια σου"); d.tap("chat.send"); d.find("bubble.mine")
             repeat(3) { d.scroll(false) }; repeat(3) { d.scroll(true) }
             d.tap("chat.attach"); d.tap("attach.cancel"); d.tap("chat.title"); d.find("contact.message"); d.back(); d.back()
+            d.tap("chat.Dimitra"); d.type("chat.field", "Question $round"); d.tap("chat.send"); received++
+            assertTrue("answer $received didn't come", d.device.wait(Until.hasObject(By.text("Answer $received")), 20_000))
+            if (received % 3 == 0) { assertTrue("no photo", d.device.wait(Until.hasObject(By.textContains("harbour-$received")), 20_000)); d.tap("attachment.theirs"); d.find("photo.close"); d.tap("photo.close") }
+            if (round % 5 == 0) { sendFile(); sent++; received++; assertTrue("no answer to the file", d.device.wait(Until.hasObject(By.text("Answer $received")), 30_000)) }
+            d.back()
             d.tap("chat.Οικογένεια"); d.find("bubble.theirs"); d.back()
             d.tap("chats.qr"); d.find("mycode.qr"); d.tapText("Scan"); d.find("scan.paste.field"); d.back()
             if (round % 3 == 0) { d.tap("chats.settings"); d.tap("settings.appearance"); for (p in listOf("sunset", "night", "aegean")) d.tap("appearance.$p"); d.back(); d.back() }
@@ -40,6 +65,7 @@ class SoakTest {
             assertEquals("the app was restarted", pid, d.pid)
             memory(start).let { samples += it; log.appendText("%.2f,%d,%d,%d,%d\n".format(java.util.Locale.ROOT, it.minutes, it.total, it.java, it.native, round)); Log.i("Soak", "round $round ${it.total} KB") }
         }
+        log.appendText("# answers received $received, files sent $sent\n"); assertTrue("no files were sent", sent > 0 || minutes < 5)
         val crashes = d.shell("logcat -d -b crash,main,system").lines().filter { ("FATAL EXCEPTION" in it || "ANR in" in it || "Fatal signal" in it) }
         assertEquals("crashes", emptyList<String>(), crashes)
         // After warming up, the last third must not be higher than the first third by more than a tenth.
@@ -50,4 +76,6 @@ class SoakTest {
             assertTrue("$name memory grew from $before to $after KB", after <= before * 1.10 + 4096)
         }
     }
+
+    private companion object { const val FILE = "soak-file.ttf" }
 }

@@ -26,6 +26,12 @@ class KeyBackupContents(
     /** A digest of everything except the private key and the date: equal digests mean the backup is up to date. */
     val stateDigest: String get() = sha256Hex(json(ByteArray(0), APPLE_EPOCH).toString().toByteArray())
 
+    /** Refuses what the contact list couldn't hold, before anything on this phone is replaced. */
+    private fun check() {
+        if (displayName.trimmed().isEmpty()) throw WireException("displayName")
+        if (contacts.distinctBy { it.id }.size != contacts.size || contacts.distinctBy { it.address }.size != contacts.size || contacts.any { it.address == address }) throw WireException("contacts")
+    }
+
     private fun json(privateKey: ByteArray, createdAt: Double): JsonObject = Wire.obj(
         "v" to num(VERSION), "displayName" to str(displayName), "address" to str(address.raw), "mailbox" to str(mailbox.hex),
         "privateKey" to b64(privateKey), "createdAt" to date(createdAt),
@@ -60,7 +66,7 @@ class KeyBackupContents(
                         c.optionalPrimitive("mailbox")?.let(::mailbox), c.optionalDate("blockedAt"))
                 },
                 o.date("createdAt"),
-            )
+            ).also { it.check() }
         }
     }
 }
@@ -73,6 +79,10 @@ sealed class KeyBackupException(message: String) : Exception(message) {
     class Damaged : KeyBackupException("damaged")
     class TooLarge : KeyBackupException("too large")
     class NoBackup : KeyBackupException("no backup")
+    /** The chosen file is something else: it is never replaced or deleted. */
+    class NotABackup : KeyBackupException("not a backup")
+    /** The file isn't the one this phone wrote or restored last. */
+    class Changed : KeyBackupException("the backup changed")
 }
 
 /**
@@ -124,6 +134,10 @@ class KeyBackup(private val passphrases: Passphrase) {
         const val PADDING = 4096
         val MAGIC = "EPKB".toByteArray()
 
+        /** By its first bytes: ours, or the bare OpenPGP message (a passphrase packet, version 4 or 6) of iPhone builds 2 and 3. */
+        fun looksLikeBackup(data: ByteArray): Boolean = data.size > 40 && (data.copyOf(MAGIC.size).contentEquals(MAGIC) ||
+            data[0] == 0xC3.toByte() && data[1] in 4..120 && (data[2].toInt() == 4 || data[2].toInt() == 6))
+
         /** Restores a backup on this phone: same key, mailbox and address; the contact list replaces any here. */
         fun restore(contents: KeyBackupContents, identities: IdentityStore, contacts: ContactStore): Identity {
             val identity = identities.restore(contents.displayName, contents.address, contents.mailbox, PgpPrivateKey(contents.privateKey))
@@ -136,7 +150,8 @@ class KeyBackup(private val passphrases: Passphrase) {
 /** Where the sealed backup lives. Calls may block. */
 interface KeyBackupStore {
     fun fetch(): ByteArray?
-    fun save(sealed: ByteArray)
+    /** [writing] is called once the old backup is about to be replaced: from then on it may be gone. */
+    fun save(sealed: ByteArray, writing: () -> Unit = {})
     fun delete()
 }
 
@@ -144,7 +159,8 @@ interface KeyBackupStore {
 class FolderKeyBackupStore(folder: File) : KeyBackupStore {
     val file = File(folder, "KeyBackup.pgp")
     override fun fetch(): ByteArray? = if (file.exists()) file.readBytes() else null
-    override fun save(sealed: ByteArray) {
+    override fun save(sealed: ByteArray, writing: () -> Unit) {
+        writing()
         file.parentFile!!.mkdirs()
         val scratch = File(file.path + ".tmp")
         scratch.writeBytes(sealed)
@@ -153,7 +169,7 @@ class FolderKeyBackupStore(folder: File) : KeyBackupStore {
     override fun delete() { file.delete() }
 }
 
-/** What this phone knows about its backup: when it was made and a digest of what it held (public information only). */
+/** What this phone knows about its backup: when it was made, a digest of what it held (public information only) and the sealed file's own digest. */
 class KeyBackupLedger(private val store: SecretStore) {
     sealed interface Status {
         data object None : Status
@@ -162,8 +178,12 @@ class KeyBackupLedger(private val store: SecretStore) {
         data class OutOfDate(val date: Double) : Status
     }
 
-    fun record(contents: KeyBackupContents, date: Double = nowSeconds()) =
-        store.set(ACCOUNT, Wire.write("date" to num(date), "digest" to str(contents.stateDigest)))
+    /** Only for a [sealed] file that was read back, or opened with its passphrase. */
+    fun record(contents: KeyBackupContents, sealed: ByteArray, date: Double = nowSeconds()) =
+        store.set(ACCOUNT, Wire.write("date" to num(date), "digest" to str(contents.stateDigest), "file" to str(sha256Hex(sealed))))
+
+    /** Whether [sealed] is the very file that was recorded. */
+    fun matches(sealed: ByteArray): Boolean = try { store.data(ACCOUNT)?.let { data -> Wire.read(data) { it.string("file") } } == sha256Hex(sealed) } catch (_: WireException) { false }
 
     fun clear() = store.delete(ACCOUNT)
 

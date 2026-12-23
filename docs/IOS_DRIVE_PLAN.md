@@ -37,7 +37,13 @@ Someone with only `icloud:` can't reach someone with only `gdrive:`. The app sho
 
 Found by reading the code, **not reproduced**: the iPhone app stores a message's counter with `Int64(message.lamport)`. `lamport` is a `UInt64`, and I found no upper limit on what is accepted. A contact who sends a value above `Int64.max` would then crash the app, and since the message stays in the inbox, possibly at every start. Only someone already added as a contact could do it.
 
-Android refuses values above 2^62 (tested). iOS should do the same when it decodes a payload.
+A fixed maximum isn't enough. Someone could send the highest accepted value, and every reply would then be one above it: refused by everyone, so the chat is dead. Android therefore refuses a counter that is above 2^62 **or more than 2^32 ahead of the chat's own** (tested). iOS should do both. Until it does, an iPhone in such a chat can jump further than Android accepts, and Android then refuses its messages in that chat.
+
+Three smaller ones, also found by reading and fixed on Android:
+
+- An attachment is stored under the ID its sender chose, and a second one with the same ID replaces it (`INSERT OR REPLACE`). A contact who learns an ID, for example in a group, could swap someone else's file. Android stores it under the message's ID.
+- Nothing limits how far a compressed OpenPGP message may unpack, so a small one could fill the memory. Android's bridge has `DecryptAndVerifyLimited` for this.
+- `sentAt` can be any number. Android accepts dates from 1970 to 9999.
 
 ## 6. Texts and store pages
 

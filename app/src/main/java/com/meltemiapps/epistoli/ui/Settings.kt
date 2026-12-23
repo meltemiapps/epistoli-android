@@ -148,30 +148,32 @@ fun BackupScreen(initial: BackupMode) {
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var done by remember { mutableStateOf(false) }
+    /** An existing backup file the person picked here. Used, and remembered, only once it's known to be one. */
+    var picked by remember { mutableStateOf<android.net.Uri?>(null) }
     /** What to seal once the person has said where the file goes. */
     var waiting by remember { mutableStateOf<String?>(null) }
     SecureWindow()
 
-    fun save(passphrase: String) {
+    fun save(passphrase: String, to: android.net.Uri? = picked) {
         if (working) return
         working = true; error = null
         scope.launch {
-            try { model.backUp(passphrase, checkingExisting = mode == BackupMode.UPDATE); done = true; checking = null }
+            try { model.backUp(passphrase, checkingExisting = mode == BackupMode.UPDATE, to = to); done = true; checking = null }
             catch (e: CancellationException) { throw e } catch (e: Exception) { error = AppModel.describeBackup(e) } finally { working = false }
         }
     }
     val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val passphrase = waiting; waiting = null
-        if (uri != null && passphrase != null) scope.launch { model.useBackupFile(uri); save(passphrase) }
+        if (uri != null && passphrase != null) save(passphrase, uri)
         else error = "Nothing was backed up: no place was chosen for the file."
     }
-    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) scope.launch { model.useBackupFile(uri); error = null } }
+    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) { picked = uri; error = null } }
 
     fun saveNew(chosen: String) {
         if (!rules.matches(check, chosen)) { error = "That doesn't match the passphrase you chose. Compare it with your written copy word by word, or go back and look again."; return }
         // A new backup asks where to keep the file; a new passphrase replaces the present file.
         scope.launch {
-            val reachable = model.backupFile == null || (mode == BackupMode.CHANGE && try { model.fetchBackup(); true } catch (_: Exception) { false })
+            val reachable = model.backupFile == null || (mode == BackupMode.CHANGE && try { model.fetchBackup(picked); true } catch (_: Exception) { false })
             if (reachable) save(chosen) else { waiting = chosen; createFile.launch("${Brand.ASCII_NAME}-backup.epkb") }
         }
     }
@@ -198,7 +200,7 @@ fun BackupScreen(initial: BackupMode) {
                     PassphraseField(rules, "Passphrase", existingField, "backup.existing", "Backup passphrase") { if (existing.isNotEmpty()) save(existing) }
                     Text("Your contacts and keys are sealed again with the same passphrase and replace the backup in your file.", size = 13.sp, alpha = 0.9f)
                 }
-                if (error != null && model.backupFile != null) Button("Choose the backup file…", Modifier.testTag("backup.choose"), ButtonKind.SOFT, icon = Icon.DOCUMENT) { openFile.launch(ANY_FILE) }
+                if ((error != null || picked != null) && model.backupFile != null) Button(if (picked != null) "Backup file chosen. Choose another…" else "Choose the backup file…", Modifier.testTag("backup.choose"), ButtonKind.SOFT, icon = Icon.DOCUMENT) { openFile.launch(ANY_FILE) }
                 Button("Forgot it? Choose a new passphrase", Modifier.testTag("backup.forgot"), ButtonKind.SOFT) { mode = BackupMode.CHANGE; error = null }
             } else {
                 Card(spacing = 10.dp) {
@@ -232,16 +234,6 @@ fun BackupScreen(initial: BackupMode) {
                 if (mode == BackupMode.UPDATE) save(passphrase) else { checkField.clearText(); checking = passphrase }
             }
         }
-    }
-}
-
-/** While the passphrase is on screen, screenshots and the recent-apps picture are blank. */
-@Composable
-private fun SecureWindow() {
-    val window = LocalActivity.current?.window ?: return
-    DisposableEffect(window) {
-        if (!TestHooks.isDemo) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE) }
     }
 }
 

@@ -65,7 +65,7 @@ Anyone in a chat could pass the folder's link on. The reader would get ciphertex
 
 - **No instant alerts.** Google can only notify a server, and there isn't one. The app looks when it is open.
 - **Shared quota.** All phones share the project's Drive quota. Each look costs one call per contact and per chat folder. Check the quota page in the Cloud console before a wide release.
-- **The API key can be taken out of the app.** Restrict it to the Drive API and to this app's package and signing certificate. It opens nothing that isn't already readable by link.
+- **The API key can be taken out of the app.** Restrict it to the Drive API and to this app's package and signing certificate; `DriveHttp` sends both (`X-Android-Package`, `X-Android-Cert`) when it is given them. It opens nothing that isn't already readable by link.
 - **Link sharing can be off.** A work or school account may forbid it. Onboarding must then say so.
 - **Storage** counts against the sender's own Drive.
 - **Changing Google account** means a new door, so a new address. Contacts must scan the new code.

@@ -30,7 +30,7 @@ class SystemTest {
     private lateinit var activity: ActivityScenario<MainActivity>
 
     @Before fun launch() { Environment.erase(context, options); BackupFile(context).forget(); switch(); activity = ActivityScenario.launch(MainActivity::class.java) }
-    @After fun close() { activity.close(); app.model.environment?.erase(); root.deleteRecursively() }
+    @After fun close() { activity.close(); app.model.environment?.erase(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
     private fun switch() = runBlocking { withContext(Dispatchers.Main) { app.router.clear(); app.model.switchTo(options) } }
 
     private fun find(what: BySelector) = device.wait(Until.findObject(what), 15_000) ?: throw AssertionError("not found: $what. Screen: " + java.io.ByteArrayOutputStream().also { device.dumpWindowHierarchy(it) }.toString().let { Regex("(?:text|resource-id)=\"([^\"]+)\"").findAll(it).map { m -> m.groupValues[1] }.toList() })

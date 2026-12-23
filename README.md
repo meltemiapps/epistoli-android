@@ -35,7 +35,7 @@ scripts/test.sh quick          # then: phone, tablet, soak
 | Folder | |
 |---|---|
 | `app/` | The app. `src/hooks` holds demo data and strict mode, left out of release builds |
-| `Bridge/` | The small Go layer over GopenPGP, the same as on iPhone |
+| `Bridge/` | The small Go layer over GopenPGP: the iPhone app's, plus hidden recipients and a limit on unpacked size |
 | `interop/` | Files each app wrote for the other to read |
 | `soaktest/` | Soak test and screenshots, run from outside the app |
 | `docs/` | Formats, transport design, store texts |

@@ -57,17 +57,17 @@ class MessagingTest {
         val photo = ByteArray(3_000_000) { (it % 251).toByte() }
         a.messenger.send(attachment(photo), id); a.messenger.send(attachment(ByteArray(0), "empty.txt", AttachmentSource.FILES), id)
         assertEquals(2, b.messenger.receive().received)
-        val (first, empty) = b.messages(id).map { (it.content as MessageContent.Attachment).info }
+        val (m1, m2) = b.messages(id); val first = (m1.content as MessageContent.Attachment).info
         assertTrue(first.name == "beach.jpg" && first.size == photo.size.toLong() && first.source == AttachmentSource.PHOTOS)
-        assertArrayEquals(photo, b.env.conversations.attachmentData(first.blob)); assertArrayEquals(photo, a.env.conversations.attachmentData(first.blob))
-        assertEquals(0, b.env.conversations.attachmentData(empty.blob)!!.size)
+        assertArrayEquals(photo, b.env.conversations.attachmentData(m1.id)); assertArrayEquals(photo, a.env.conversations.attachmentData(m1.id))
+        assertEquals(0, b.env.conversations.attachmentData(m2.id)!!.size)
         assertEquals(MessagingError.ATTACHMENT_TOO_LARGE, throws<MessagingException> { a.messenger.send(attachment(ByteArray(MAX_ATTACHMENT_BYTES + 1)), id) }.error)
     }
 
     @Test fun theLargestAttachmentArrives() = phones("Μαρία", "Νίκος") { (a, b) ->
         val data = ByteArray(MAX_ATTACHMENT_BYTES).also { java.util.Random(1).nextBytes(it) }
         a.messenger.send(attachment(data), a.chat(b)); assertEquals(1, b.messenger.receive().received)
-        assertArrayEquals(data, b.env.conversations.attachmentData((b.messages(b.chat(a))[0].content as MessageContent.Attachment).info.blob))
+        assertArrayEquals(data, b.env.conversations.attachmentData(b.messages(b.chat(a))[0].id))
     }
 
     @Test fun pgpOffIsSignedButReadable() = phones("Μαρία", "Νίκος") { (a, b) ->
@@ -169,6 +169,61 @@ class MessagingTest {
         assertEquals(1, c.messenger.receive().blocked); assertEquals(listOf("Dinner at 8"), c.texts(g))
     }
 
+    /** One message with a huge counter must not leave a chat that nobody can answer in. */
+    @Test fun aHugeCounterCannotKillAChat() = phones("Maria", "Nikos") { (a, b) ->
+        val id = a.chat(b); b.chat(a)
+        fun send(lamport: Long): ReceiveReport {
+            val p = Payload(UUID.randomUUID(), a.me.address, id, null, lamport, nowSeconds(), MessageContent.Text("n $lamport"))
+            b.loopback().deliver(Envelope(p.id, a.me.address, Envelope.Mode.PGP, SealedCrypto.encrypt(p.encoded(), listOf(b.me.publicKey), a.me.privateKey)).encoded(), p.id, id, listOf(b.me.address))
+            return b.messenger.receive()
+        }
+        for (n in listOf(Lamport.MAX, Lamport.MAX - 1, Lamport.MAX_JUMP + 1)) assertEquals(ReceiveReport(rejected = 1), send(n))
+        assertEquals(1, send(Lamport.MAX_JUMP).received)
+        b.messenger.send("Still here", id); assertEquals(1, a.messenger.receive().rejected)   // Maria's own chat never saw the jump
+        assertEquals(1, send(Lamport.MAX_JUMP + 5).received); assertEquals(3, b.messages(id).size)
+    }
+
+    /** Two senders may pick the same blob ID, by accident or on purpose: neither can touch the other's file. */
+    @Test fun attachmentsCannotReplaceEachOther() = phones("Maria", "Nikos", "Eleni") { (a, b, c) ->
+        val blob = UUID.randomUUID()
+        fun send(from: Phone, text: String) {
+            val id = from.chat(b); val sealed = SealedCrypto.encrypt(text.toByteArray(), listOf(b.me.publicKey), from.me.privateKey)
+            b.loopback().putBlob(sealed, blob, id)
+            val p = Payload(UUID.randomUUID(), from.me.address, id, null, 1, nowSeconds(), MessageContent.Attachment(AttachmentInfo(blob, "a.txt", "text/plain", text.length.toLong(), AttachmentSource.FILES, sha256Hex(sealed))))
+            b.loopback().deliver(Envelope(p.id, from.me.address, Envelope.Mode.PGP, SealedCrypto.encrypt(p.encoded(), listOf(b.me.publicKey), from.me.privateKey)).encoded(), p.id, id, listOf(b.me.address))
+            assertEquals(1, b.messenger.receive().received)
+        }
+        send(a, "from Maria"); send(c, "from Eleni")
+        for ((who, text) in listOf(a to "from Maria", c to "from Eleni")) assertEquals(text, String(b.env.conversations.attachmentData(b.messages(b.chat(who)).single().id)!!))
+        b.env.conversations.delete(b.chat(c)); assertEquals("from Maria", String(b.env.conversations.attachmentData(b.messages(b.chat(a)).single().id)!!))
+    }
+
+    @Test fun strangeDatesAndNamesAreRefused() = phones("Maria", "Nikos") { (a, b) ->
+        val id = a.chat(b); val info = AttachmentInfo(UUID.randomUUID(), "n", "m", 1, AttachmentSource.FILES, "00")
+        fun send(content: MessageContent = MessageContent.Text("x"), edit: (String) -> String) {
+            val p = Payload(UUID.randomUUID(), a.me.address, id, null, 1, 5.0, content)
+            b.loopback().deliver(Envelope(p.id, a.me.address, Envelope.Mode.PGP, SealedCrypto.encrypt(edit(String(p.encoded())).toByteArray(), listOf(b.me.publicKey), a.me.privateKey)).encoded(), p.id, id, listOf(b.me.address))
+            assertEquals(ReceiveReport(rejected = 1), b.messenger.receive())
+        }
+        for (date in listOf("NaN", "1e999", "-1", "1e300", "Infinity")) send { it.replace("\"sentAt\":5.0", "\"sentAt\":$date").also { j -> assertTrue(date in j) } }
+        send(MessageContent.Attachment(info.copy(name = "x".repeat(9000)))) { it }; send(MessageContent.Attachment(info.copy(mime = "x".repeat(2000)))) { it }
+        assertTrue(b.env.conversations.conversations().all { b.messages(it.id).isEmpty() })
+    }
+
+    @Test fun aDamagedRowDoesNotStopTheRest() = phones("Maria", "Nikos") { (a, b) ->
+        val id = a.chat(b); a.messenger.send("Good", id); val bad = a.messenger.send("Bad", id)
+        a.env.damage(bad.id)
+        assertEquals(listOf("Good"), a.texts(id)); assertEquals("Good", (a.env.conversations.conversations().single().lastMessage!!.content as MessageContent.Text).text)
+    }
+
+    /** After restoring another key, the chats written with the old one can be read but not written in. */
+    @Test fun chatsOfAnOldIdentityAreReadOnly() = phones("Maria", "Nikos", "Eleni") { (a, b, c) ->
+        val id = a.chat(b); a.messenger.send("Before", id); val group = a.messenger.createGroup("G", listOf(a.contact(b))).id
+        a.use(a.env.restore(KeyBackupContents(c.me, listOf(a.contact(b)))))
+        for (chat in listOf(id, group)) assertEquals(MessagingError.OLD_IDENTITY, throws<MessagingException> { a.messenger.send("After", chat) }.error)
+        assertEquals(listOf("Before"), a.texts(id)); assertNotEquals(id, a.chat(b)); a.messenger.send("New chat", a.chat(b))
+    }
+
     /** The real messenger, keys and stores over the Drive transport and a pretend Google Drive (docs/DRIVE_TRANSPORT.md). */
     @Test fun overGoogleDrive() {
         val drive = FakeDrive()
@@ -231,7 +286,7 @@ class InteropTest {
             val direct = ConversationId.of(s("directID"))!!; val group = ConversationId.of(s("groupID"))!!
             assertEquals(list("direct"), lines(p, direct)); assertEquals(list("group"), lines(p, group))
             assertEquals(s("groupTitle"), p.env.conversations.conversation(group)!!.title); assertFalse(p.env.conversations.conversation(direct)!!.pgp)
-            assertArrayEquals(photo, p.env.conversations.attachmentData(p.messages(direct).firstNotNullOf { (it.content as? MessageContent.Attachment)?.info?.blob }))
+            assertArrayEquals(photo, p.env.conversations.attachmentData(p.messages(direct).first { it.content is MessageContent.Attachment }.id))
             val invitation = Invitation.decode(SealedCrypto.decrypt(decodeBase64(s("invitation")), p.me.privateKey, PgpPublicKey.of(sender.publicKey)))
             assertEquals(s("invitationLink"), invitation.link)
         }

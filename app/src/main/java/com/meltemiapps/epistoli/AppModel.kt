@@ -237,7 +237,10 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     fun conversation(id: ConversationId) = conversations.firstOrNull { it.id == id }
     suspend fun messages(id: ConversationId): List<ChatMessage> = io { env?.conversations?.messages(id) }.orEmpty()
-    suspend fun attachmentData(info: AttachmentInfo): ByteArray? = io { env?.conversations?.attachmentData(info.blob) }
+    suspend fun attachmentData(message: ChatMessage): ByteArray? = io { env?.conversations?.attachmentData(message.id) }
+
+    /** Written under an address we no longer have (after restoring a different key): it can only be read. */
+    fun isReadOnly(c: Conversation) = identity?.let { it.address != c.owner } ?: false
 
     fun title(c: Conversation): String =
         if (c.kind == ConversationKind.GROUP) c.title ?: "Group" else c.members.firstOrNull()?.let { contact(it) }?.displayName ?: "Former contact"
@@ -281,38 +284,53 @@ class AppModel(private val context: Context, private var options: Environment.Op
         backupStatus = if (e == null || id == null) KeyBackupLedger.Status.None else io { e.ledger.status(KeyBackupContents(id, e.contacts.all())) }
     }
 
+    /** A backup that its passphrase opened. [file] is where the person picked it, to be remembered once it's restored. */
+    class OpenedBackup(val contents: KeyBackupContents, val sealed: ByteArray, val file: Uri?)
+    private var foundFile: Uri? = null
+
     /** Onboarding: looks for a backup in the place this phone last used. */
     suspend fun lookForBackup() {
         val e = env ?: return
-        if (identity == null) foundBackup = io { try { e.backups.fetch() } catch (_: java.io.IOException) { null } }
+        if (identity == null && foundFile == null) foundBackup = io { try { e.backups.fetch() } catch (_: java.io.IOException) { null } }
     }
 
     /** Onboarding: the person picked their backup file. */
-    suspend fun chooseBackup(uri: Uri) {
-        val e = env ?: return
-        foundBackup = io { e.backupFile?.choose(uri); e.backups.fetch() } ?: throw KeyBackupException.NoBackup()
+    suspend fun chooseBackup(uri: Uri) { foundBackup = fetchBackup(uri); foundFile = uri }
+
+    /** The backup in [picked], or in the place used last. A picked file isn't remembered until its passphrase has opened it. */
+    suspend fun fetchBackup(picked: Uri? = null): ByteArray {
+        val data = io { if (picked != null) env?.backupFile?.read(picked) else env?.backups?.fetch() } ?: throw KeyBackupException.NoBackup()
+        if (!KeyBackup.looksLikeBackup(data)) throw KeyBackupException.NotABackup()
+        return data
     }
 
-    /** Settings and Welcome back: the person picked another backup file. */
-    suspend fun useBackupFile(uri: Uri) = io { env?.backupFile?.choose(uri) }
-
-    suspend fun fetchBackup(): ByteArray = io { env?.backups?.fetch() } ?: throw KeyBackupException.NoBackup()
-
     /** Takes about a second (Argon2). */
-    suspend fun openBackup(sealed: ByteArray, passphrase: String): KeyBackupContents = withContext(Dispatchers.Default) { env!!.keyBackup.open(sealed, passphrase) }
+    suspend fun openBackup(sealed: ByteArray, passphrase: String, picked: Uri? = foundFile): OpenedBackup =
+        withContext(Dispatchers.Default) { OpenedBackup(env!!.keyBackup.open(sealed, passphrase), sealed, picked) }
 
-    /** Whether restoring would replace this phone's key with a different one, so contacts would see a key change. */
-    suspend fun restoreChangesKey(contents: KeyBackupContents): Boolean {
+    /** Whether restoring would replace this phone's key with a different one, which contacts don't know. */
+    suspend fun restoreChangesKey(backup: OpenedBackup): Boolean {
         val id = identity ?: return false
-        return io { SealedCrypto.publicKey(PgpPrivateKey(contents.privateKey)).fingerprint } != id.fingerprint
+        return io { SealedCrypto.publicKey(PgpPrivateKey(backup.contents.privateKey)).fingerprint } != id.fingerprint
     }
 
     /** Same key, mailbox, address and contacts as when the backup was made. Contacts here are replaced; chats stay. */
-    suspend fun restore(contents: KeyBackupContents) = alone {
+    suspend fun restore(backup: OpenedBackup) = alone {
         val e = env ?: throw KeyBackupException.NoBackup()
-        val id = io {
-            KeyBackup.restore(contents, e.identities, e.contacts).also { e.ledger.record(KeyBackupContents(it, e.contacts.all()), contents.createdAt) }
+        messenger = null   // it holds the identity that is about to be replaced
+        val id = try {
+            io {
+                e.restore(backup.contents).also { id ->
+                    backup.file?.let { e.backupFile?.choose(it) }
+                    e.ledger.record(KeyBackupContents(id, e.contacts.all()), backup.sealed, backup.contents.createdAt)
+                }
+            }
+        } catch (failure: Exception) {
+            // Opening again finishes a restore that had begun, so the key and the contacts always belong together.
+            io { e.close() }; env = null; reopen()
+            throw failure
         }
+        foundFile = null
         use(id)
         contacts = io { e.contacts.all() }
         foundBackup = null
@@ -320,20 +338,22 @@ class AppModel(private val context: Context, private var options: Environment.Op
         refreshBackupStatus()
     }
 
-    fun skipRestore() { foundBackup = null }
+    fun skipRestore() { foundBackup = null; foundFile = null }
 
-    /** Seals the identity and contacts and replaces the backup. With [checkingExisting], the passphrase must open the present one. */
-    suspend fun backUp(passphrase: String, checkingExisting: Boolean) = lasting {
+    /** Seals the identity and contacts and replaces the backup. With [checkingExisting], the passphrase must open the present one. [to] is a file just picked, remembered once the backup is in it. */
+    suspend fun backUp(passphrase: String, checkingExisting: Boolean, to: Uri? = null) = lasting {
         val e = env ?: return@lasting
         val id = identity ?: return@lasting
-        io {
-            if (checkingExisting) e.keyBackup.open(e.backups.fetch() ?: throw KeyBackupException.NoBackup(), passphrase)
+        try { io {
+            if (checkingExisting) e.keyBackup.open(fetchBackup(to), passphrase)
             val contents = KeyBackupContents(id, e.contacts.all())
-            e.backups.save(e.keyBackup.seal(contents, passphrase))
-            e.ledger.record(contents)
-        }
+            val sealed = e.keyBackup.seal(contents, passphrase)
+            // From the moment the old backup is being replaced until the new one is read back, there is no backup to rely on.
+            val file = e.backupFile
+            if (to != null && file != null) { file.write(to, sealed) { e.ledger.clear() }; file.choose(to) } else e.backups.save(sealed) { e.ledger.clear() }
+            e.ledger.record(contents, sealed)
+        } } finally { refreshBackupStatus() }
         offerBackup = false
-        refreshBackupStatus()
     }
 
     suspend fun deleteBackup() = lasting {
@@ -342,10 +362,11 @@ class AppModel(private val context: Context, private var options: Environment.Op
         refreshBackupStatus()
     }
 
-    /** Only while the backup is up to date, so the key and contacts can be restored. */
+    /** Only while the backup is up to date and still where it was put, so the key and contacts can be restored. */
     suspend fun eraseFromDevice() = alone {
         val e = env ?: return@alone
         check(backupStatus is KeyBackupLedger.Status.UpToDate) { "back up first" }
+        if (!io { e.ledger.matches(fetchBackup()) }) throw KeyBackupException.Changed()
         messenger = null
         io { e.erase(); prefs.edit(commit = true) { clear() } }
         env = null
@@ -365,6 +386,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     companion object {
         const val OFFERED_ONCE = "backup.offeredOnce"
+        const val OLD_IDENTITY = "This chat belongs to the key you had before. You can read it, but not write in it. Start a new chat instead."
 
         fun describe(p: KeystoreKeyWrapper.Protection) = when (p) {
             KeystoreKeyWrapper.Protection.STRONGBOX -> "StrongBox security chip"
@@ -379,6 +401,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
                 MessagingError.GROUP_TOO_LARGE -> "Groups can have up to $MAX_GROUP_MEMBERS people, including you."
                 MessagingError.MESSAGE_TOO_LONG -> "That message is too long. Send it in parts, or as a file."
                 MessagingError.EMPTY_MESSAGE -> "Couldn't send: the message is empty."
+                MessagingError.OLD_IDENTITY -> OLD_IDENTITY
                 MessagingError.UNKNOWN_CONVERSATION -> "Couldn't send: this chat no longer exists."
             }
             else -> "Couldn't send: ${e.message ?: e.javaClass.simpleName}"
@@ -390,6 +413,8 @@ class AppModel(private val context: Context, private var options: Environment.Op
             is KeyBackupException.UnsupportedVersion -> "This backup was made by a newer version. Update the app, then try again."
             is KeyBackupException.Damaged -> "The backup is damaged and can't be restored."
             is KeyBackupException.TooLarge -> "That file is too large to be a backup."
+            is KeyBackupException.NotABackup -> "That file isn't a ${Brand.ASCII_NAME} backup. It was left as it is."
+            is KeyBackupException.Changed -> "The backup file has changed since it was last checked here. Back up again first."
             is KeyBackupException.NoBackup -> "The backup file can't be found. Choose it again."
             else -> "Couldn't use the backup file: ${e.message ?: e.javaClass.simpleName}"
         }

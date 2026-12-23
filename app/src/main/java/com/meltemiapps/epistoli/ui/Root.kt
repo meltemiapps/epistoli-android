@@ -198,7 +198,7 @@ private fun ChatListRow(row: ChatRow, onClick: () -> Unit) {
         is ChatRow.Chat -> {
             val c = row.conversation
             name = model.title(c); changed = model.keyChangedMembers(c).isNotEmpty()
-            subtitle = (if (c.pgp) "PGP" else "TLS") + " · " + when (val m = c.lastMessage?.content) {
+            subtitle = (if (c.pgp) "PGP" else if (Features.GOOGLE_DRIVE) "TLS" else "No PGP") + " · " + when (val m = c.lastMessage?.content) {
                 null -> "no messages yet"
                 is MessageContent.Text -> m.text.replace('\n', ' ')
                 is MessageContent.Attachment -> m.info.name

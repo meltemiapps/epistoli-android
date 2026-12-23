@@ -29,7 +29,7 @@ class ReportEmail(val to: String, val subject: String, val body: String) {
             if (messages == null) lines += listOf("", "No messages are included.")
             else {
                 lines += listOf("", "Messages I chose to include (the last ${minOf(messages.size, MESSAGE_LIMIT)}):")
-                messages.takeLast(MESSAGE_LIMIT).mapTo(lines) { "[${Instant.ofEpochSecond(it.sentAt.toLong()).truncatedTo(ChronoUnit.SECONDS)}] ${it.sender}: ${it.text}" }
+                messages.takeLast(MESSAGE_LIMIT).mapTo(lines) { "[${Instant.ofEpochSecond(it.sentAt.coerceIn(-1e11, 1e11).toLong()).truncatedTo(ChronoUnit.SECONDS)}] ${it.sender}: ${it.text}" }
             }
             return ReportEmail(to, "Report: ${contact ?: chat ?: "a problem"}", lines.joinToString("\n"))
         }

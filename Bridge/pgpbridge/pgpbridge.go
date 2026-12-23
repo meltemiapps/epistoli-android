@@ -321,3 +321,42 @@ func EncryptAndSignHidden(plaintext []byte, recipient []byte, signingKey []byte)
 	}
 	return msg.Bytes(), nil
 }
+
+// DecryptAndVerifyLimited is DecryptAndVerify, refusing messages that unpack to more than limit bytes:
+// OpenPGP messages may be compressed, and a small one could otherwise fill the memory.
+// Android addition, like EncryptAndSignHidden.
+func DecryptAndVerifyLimited(ciphertext []byte, decryptionKey []byte, verificationKey []byte, limit int64) ([]byte, error) {
+	dk, err := parsePrivate(decryptionKey)
+	if err != nil {
+		return nil, err
+	}
+	vk, err := parsePublic(verificationKey)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := pgp.Decryption().DecryptionKey(dk).VerificationKey(vk).MaxDecompressedMessageSize(limit).New()
+	if err != nil {
+		return nil, err
+	}
+	res, err := dec.Decrypt(ciphertext, crypto.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf(ErrPrefixDecrypt+": %v", err)
+	}
+	if sigErr := res.SignatureError(); sigErr != nil {
+		return nil, fmt.Errorf(ErrPrefixSignature+": %v", sigErr)
+	}
+	return res.Bytes(), nil
+}
+
+// DecryptWithPassphraseLimited is DecryptWithPassphrase with the same limit.
+func DecryptWithPassphraseLimited(ciphertext []byte, passphrase []byte, limit int64) ([]byte, error) {
+	dec, err := passphrasePGP.Decryption().Password(passphrase).MaxDecompressedMessageSize(limit).New()
+	if err != nil {
+		return nil, err
+	}
+	res, err := dec.Decrypt(ciphertext, crypto.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf(ErrPrefixPassphrase+": %v", err)
+	}
+	return res.Bytes(), nil
+}

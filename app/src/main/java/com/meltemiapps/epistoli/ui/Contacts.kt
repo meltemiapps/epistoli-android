@@ -203,6 +203,9 @@ fun CheckCodeScreen(offer: OfferedKey) {
                     Text("Name", size = 13.sp, weight = Semi)
                     Field(nameField, "Name", "result.name", prompt = "Name")
                 }
+                // On Android a new key comes with a new address, so it can't be matched to the old contact by itself.
+                val namesake = model.contacts.firstOrNull { it.displayName.trimmed().equals(name.trimmed(), ignoreCase = true) }
+                if (namesake != null) Note(Icon.WARNING, "You already have a contact named ${namesake.displayName}, with a different key. If this is the same person with a new phone, they have a new key: check it with them in person. If not, this could be someone pretending to be ${namesake.displayName}.", "result.namesake")
                 if (offer.source == KeySource.RECEIVED_OTHERWISE) UnverifiedNote(name)
                 else Note(Icon.SEAL, "Verified in person. If ${if (name.isEmpty()) "their" else "$name's"} key ever changes, you'll be warned before sending.")
             }

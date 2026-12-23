@@ -56,10 +56,11 @@ class SealedDatabase private constructor(private val db: SQLiteDatabase) : Close
                    fingerprint TEXT NOT NULL, publicKey BLOB NOT NULL, source TEXT NOT NULL, firstSeen REAL NOT NULL, replacedAt REAL)""",
                 "CREATE INDEX contactKey_contact ON contactKey(contactId)",
                 "CREATE INDEX contactKey_fingerprint ON contactKey(fingerprint)",
-                """CREATE TABLE conversation (id TEXT PRIMARY KEY NOT NULL, title TEXT, pgp INTEGER NOT NULL, pgpLamport INTEGER NOT NULL DEFAULT 0,
+                """CREATE TABLE conversation (id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, title TEXT, pgp INTEGER NOT NULL, pgpLamport INTEGER NOT NULL DEFAULT 0,
                    lamport INTEGER NOT NULL, createdAt REAL NOT NULL, lastActivity REAL NOT NULL)""",
                 """CREATE TABLE conversationMember (conversationId TEXT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
                    address TEXT NOT NULL, PRIMARY KEY (conversationId, address))""",
+                // Its ID is the message's. The blob's own ID is the sender's choice, so two senders could pick the same.
                 "CREATE TABLE attachment (id TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL)",
                 """CREATE TABLE message (id TEXT PRIMARY KEY NOT NULL, conversationId TEXT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
                    sender TEXT NOT NULL, outgoing INTEGER NOT NULL, lamport INTEGER NOT NULL, sentAt REAL NOT NULL, receivedAt REAL NOT NULL,

@@ -14,6 +14,9 @@ object Features {
     const val GOOGLE_DRIVE = false
 }
 
+/** Shown in every chat until messages can be delivered. */
+const val NOT_DELIVERED = "Not delivered yet: this version keeps messages on this phone. Nobody else receives them."
+
 object PrivacyCopy {
     fun text(googleDrive: Boolean = Features.GOOGLE_DRIVE): String = listOf(
         "PGP for new chats: on. You can switch it off per chat.",

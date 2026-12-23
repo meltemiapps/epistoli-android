@@ -2,13 +2,14 @@ package com.meltemiapps.epistoli.messaging
 
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.storage.SealedDatabase
-import com.meltemiapps.epistoli.storage.SealedStorageException
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 /** A chat as this phone sees it. */
 data class Conversation(
     val id: ConversationId,
+    /** Our own address in this chat. After restoring a different key it isn't ours any more, and the chat can only be read. */
+    val owner: TransportAddress,
     /** Groups only; a direct chat shows the contact's name. */
     val title: String?,
     /** Everyone except us. */
@@ -35,21 +36,21 @@ data class ChatMessage(
 /** Conversations, messages and attachments, in the SQLCipher database next to the contacts. */
 class ConversationStore(private val db: SealedDatabase) {
     /** Every conversation, most recent first, each with its last message. */
-    fun conversations(): List<Conversation> = db.write { query("SELECT * FROM conversation ORDER BY lastActivity DESC") { head(it) }.map(::complete) }
+    fun conversations(): List<Conversation> = db.write { query("SELECT * FROM conversation ORDER BY lastActivity DESC") { head(it) }.filterNotNull().map(::complete) }
 
     fun conversation(id: ConversationId): Conversation? = db.write { first("SELECT * FROM conversation WHERE id = ?", id.raw) { head(it) }?.let(::complete) }
 
     /** Messages in display order. */
     fun messages(id: ConversationId): List<ChatMessage> =
-        db.query("SELECT * FROM message WHERE conversationId = ?", id.raw) { message(it) }.sortedWith(ChatMessage.ORDER)
+        db.query("SELECT * FROM message WHERE conversationId = ?", id.raw) { message(it) }.filterNotNull().sortedWith(ChatMessage.ORDER)
 
     /** Read in pieces: Android hands out at most 2 MB of a row at a time. */
-    fun attachmentData(blob: UUID): ByteArray? {
-        val size = db.first("SELECT length(data) AS n FROM attachment WHERE id = ?", blob.upper) { it.long("n") } ?: return null
+    fun attachmentData(message: UUID): ByteArray? {
+        val size = db.first("SELECT length(data) AS n FROM attachment WHERE id = ?", message.upper) { it.long("n") } ?: return null
         val out = ByteArrayOutputStream(size.toInt())
         var offset = 1L
         while (offset <= size) {
-            out.write(db.first("SELECT substr(data, ?, $CHUNK) AS part FROM attachment WHERE id = ?", offset, blob.upper) { it.blob("part") } ?: return null)
+            out.write(db.first("SELECT substr(data, ?, $CHUNK) AS part FROM attachment WHERE id = ?", offset, message.upper) { it.blob("part") } ?: return null)
             offset += CHUNK
         }
         return out.toByteArray()
@@ -58,9 +59,9 @@ class ConversationStore(private val db: SealedDatabase) {
     fun hasMessage(id: UUID): Boolean = db.first("SELECT 1 AS n FROM message WHERE id = ?", id.upper) { true } ?: false
 
     /** Creates the conversation if it doesn't exist yet. Returns the stored one. */
-    fun create(id: ConversationId, title: String?, members: List<TransportAddress>, now: Double): Conversation = db.write {
+    fun create(id: ConversationId, owner: TransportAddress, title: String?, members: List<TransportAddress>, now: Double): Conversation = db.write {
         if (first("SELECT id FROM conversation WHERE id = ?", id.raw) { true } == null) {
-            execute("INSERT INTO conversation (id, title, pgp, lamport, createdAt, lastActivity) VALUES (?, ?, 1, 0, ?, ?)", id.raw, title, now, now)
+            execute("INSERT INTO conversation (id, owner, title, pgp, lamport, createdAt, lastActivity) VALUES (?, ?, ?, 1, 0, ?, ?)", id.raw, owner.raw, title, now, now)
             for (m in members.toSet()) execute("INSERT INTO conversationMember (conversationId, address) VALUES (?, ?)", id.raw, m.raw)
         }
         conversation(id)!!
@@ -76,9 +77,8 @@ class ConversationStore(private val db: SealedDatabase) {
     /** Saves a message, merges its Lamport counter and applies a PGP setting change. False for a duplicate. */
     fun insert(m: ChatMessage, attachment: ByteArray? = null, now: Double): Boolean = db.write {
         if (hasMessage(m.id)) return@write false
-        val info = (m.content as? MessageContent.Attachment)?.info
-        val attachmentId = if (info != null && attachment != null) info.blob.upper else null
-        if (attachmentId != null) execute("INSERT OR REPLACE INTO attachment (id, data) VALUES (?, ?)", attachmentId, attachment)
+        val attachmentId = if (m.content is MessageContent.Attachment && attachment != null) m.id.upper else null
+        if (attachmentId != null) execute("INSERT INTO attachment (id, data) VALUES (?, ?)", attachmentId, attachment)
         execute("INSERT INTO message (id, conversationId, sender, outgoing, lamport, sentAt, receivedAt, pgp, content, attachmentId) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             m.id.upper, m.conversation.raw, m.sender.raw, m.outgoing, m.lamport, m.sentAt, now, m.pgp, Wire.content(m.content).toString(), attachmentId)
         val (local, pgpLamport) = first("SELECT lamport, pgpLamport FROM conversation WHERE id = ?", m.conversation.raw) { it.long("lamport") to it.long("pgpLamport") } ?: (0L to 0L)
@@ -96,21 +96,19 @@ class ConversationStore(private val db: SealedDatabase) {
         execute("DELETE FROM conversation WHERE id = ?", id.raw)
     }
 
-    private fun head(r: SealedDatabase.Row) = Conversation(
-        ConversationId.of(r.text("id")) ?: throw SealedStorageException("corrupt conversation row"),
+    // A row that can't be read is left out: it mustn't stop the app from opening everything else.
+    private fun head(r: SealedDatabase.Row): Conversation? = Conversation(
+        ConversationId.of(r.text("id")) ?: return null, TransportAddress.of(r.text("owner")) ?: return null,
         r.textOrNull("title"), emptyList(), r.bool("pgp"), r.long("lamport"), r.double("lastActivity"), null)
 
     private fun complete(c: Conversation) = c.copy(
         members = db.query("SELECT address FROM conversationMember WHERE conversationId = ? ORDER BY address", c.id.raw) { it.text("address") }.mapNotNull { TransportAddress.of(it) },
-        lastMessage = db.query("SELECT * FROM message WHERE conversationId = ? ORDER BY lamport DESC LIMIT 8", c.id.raw) { message(it) }.maxWithOrNull(ChatMessage.ORDER))
+        lastMessage = db.query("SELECT * FROM message WHERE conversationId = ? ORDER BY lamport DESC LIMIT 8", c.id.raw) { message(it) }.filterNotNull().maxWithOrNull(ChatMessage.ORDER))
 
-    private fun message(r: SealedDatabase.Row): ChatMessage {
-        val id = parseUuid(r.text("id"))
-        val conversation = ConversationId.of(r.text("conversationId"))
-        val sender = TransportAddress.of(r.text("sender"))
-        if (id == null || conversation == null || sender == null) throw SealedStorageException("corrupt message row")
-        return ChatMessage(id, conversation, sender, r.bool("outgoing"), r.long("lamport"), r.double("sentAt"), r.bool("pgp"),
-            Wire.read(r.text("content").toByteArray()) { Wire.content(it) })
+    private fun message(r: SealedDatabase.Row): ChatMessage? {
+        val content = try { Wire.read(r.text("content").toByteArray()) { Wire.content(it) } } catch (_: WireException) { return null }
+        return ChatMessage(parseUuid(r.text("id")) ?: return null, ConversationId.of(r.text("conversationId")) ?: return null, TransportAddress.of(r.text("sender")) ?: return null,
+            r.bool("outgoing"), r.long("lamport"), r.double("sentAt"), r.bool("pgp"), content)
     }
 
     private companion object { const val CHUNK = 1024 * 1024 }
