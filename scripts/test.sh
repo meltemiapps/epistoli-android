@@ -3,6 +3,7 @@
 #   test.sh quick                     Go, unit tests, lint, brand and secret checks (no emulator)
 #   test.sh phone | tablet            installs the debug build and runs every test on that emulator, the camera's too
 #   test.sh soak [minutes]            the demo build (made like the release), 15 minutes unless told otherwise
+#   test.sh release <bundletool.jar>  installs the app from the signed bundle on the running emulator and uses it
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 cd "$EPI_ROOT"; adb="${ANDROID_HOME:-}/platform-tools/adb"; id=com.meltemiapps.epistoli
@@ -36,5 +37,16 @@ case "${1:-}" in
     mkdir -p build/soak; status=0
     run - $id.soak -e class $id.soak.SoakTest -e minutes "${2:-15}" || status=1
     "$adb" exec-out run-as $id.soak cat files/soak.csv > build/soak/soak.csv; tail -4 build/soak/soak.csv; exit $status ;;
-  *) sed -n '2,6p' "$0"; exit 2 ;;
+  release)
+    ./gradlew --console=plain -q :soaktest:assembleDemo
+    work="$(mktemp -d "$EPI_CACHE/tmp/release.XXXXXX")"; trap 'rm -rf "$work"' EXIT
+    prop() { sed -n "s/^$1=//p" build/release/signing.properties; }
+    (umask 077; printf %s "$(prop storePassword)" > "$work/store"; printf %s "$(prop keyPassword)" > "$work/key")
+    aapt2="$(ls -d "$ANDROID_HOME"/build-tools/*/aapt2 | tail -1)"
+    "$JAVA_HOME/bin/java" -jar "$2" build-apks --mode=universal --bundle="$(ls build/release/*.aab | tail -1)" --output="$work/app.apks" --aapt2="$aapt2" \
+      --ks=build/release/upload.jks --ks-key-alias="$(prop keyAlias)" --ks-pass="file:$work/store" --key-pass="file:$work/key"
+    unzip -q "$work/app.apks" universal.apk -d "$work"
+    "$adb" install -r "$work/universal.apk"; "$adb" install -r -t soaktest/build/outputs/apk/demo/soaktest-demo.apk
+    run - $id.soak -e class $id.soak.ReleaseTest -e app $id ;;
+  *) sed -n '2,7p' "$0"; exit 2 ;;
 esac
