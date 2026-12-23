@@ -150,7 +150,7 @@ private fun Destination(route: Route) = when (route) {
 @Composable
 fun BrandHeader(modifier: Modifier = Modifier) = Column(modifier, Arrangement.spacedBy(2.dp)) {
     Text(stringResource(R.string.app_name), Modifier.semantics { heading() }, size = 34.sp, weight = FontWeight.Bold, spacing = 0.2.sp, maxLines = 1)
-    Text("${Brand.ASCII_NAME} · private family messenger", size = 13.sp, alpha = 0.85f, maxLines = 1)
+    Text("${Brand.ASCII_NAME} · private family messenger", size = 13.sp, alpha = 0.85f, maxLines = 2)
 }
 
 /** The first screen: every chat, then contacts not written to yet. */

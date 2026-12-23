@@ -15,7 +15,7 @@ object Features {
 }
 
 /** Shown in every chat until messages can be delivered. */
-const val NOT_DELIVERED = "Not delivered yet: this version keeps messages on this phone. Nobody else receives them."
+const val NOT_DELIVERED = "Not delivered yet: this version keeps messages on this device. Nobody else receives them."
 
 object PrivacyCopy {
     fun text(googleDrive: Boolean = Features.GOOGLE_DRIVE): String = listOf(

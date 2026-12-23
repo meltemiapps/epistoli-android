@@ -4,6 +4,8 @@ import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.Until
 import org.junit.Assert.*
 import org.junit.Test
@@ -28,15 +30,30 @@ class SoakTest {
     }
     private fun List<Int>.median() = sorted()[size / 2]
 
+    /** The picker's lists slide and reload, so what was found may be gone a moment later. */
+    private fun press(what: BySelector) {
+        repeat(4) {
+            d.device.waitForIdle(500)
+            try { d.device.wait(Until.findObject(what), 5000)?.let { it.click(); return } } catch (_: StaleObjectException) { }
+        }
+        throw AssertionError("not in the file picker: $what")
+    }
+
+    /** A tap while the list is still scrolling to the new photo only stops the scrolling, so tap again, as a person would. */
+    private fun openPhoto() {
+        for (attempt in 1..3) { d.tap("attachment.theirs"); if (d.has("photo.close", 4000)) { d.tap("photo.close"); return }; missed++ }
+        throw AssertionError("the photo didn't open")
+    }
+    private var missed = 0
+
     /** Through Android's own file picker, as a person would. */
     private fun sendFile() {
         d.tap("chat.attach"); d.tap("attach.files")
         val name = By.text(FILE)
         if (d.device.wait(Until.findObject(name), 4000) == null) {
-            (d.device.wait(Until.findObject(By.desc(Pattern.compile("Show roots|.*menu.*"))), 5000) ?: throw AssertionError("no file picker")).click()
-            (d.device.wait(Until.findObject(By.text("Downloads")), 5000) ?: throw AssertionError("no Downloads")).click()
+            press(By.desc(Pattern.compile("Show roots|.*menu.*"))); press(By.text("Downloads"))
         }
-        (d.device.wait(Until.findObject(name), 10_000) ?: throw AssertionError("the file isn't in the picker")).click()
+        press(name)
         assertTrue("the file wasn't sent", d.has("attachment.mine", 20_000))
     }
 
@@ -53,7 +70,7 @@ class SoakTest {
             d.tap("chat.attach"); d.tap("attach.cancel"); d.tap("chat.title"); d.find("contact.message"); d.back(); d.back()
             d.tap("chat.Dimitra"); d.type("chat.field", "Question $round"); d.tap("chat.send"); received++
             assertTrue("answer $received didn't come", d.device.wait(Until.hasObject(By.text("Answer $received")), 20_000))
-            if (received % 3 == 0) { assertTrue("no photo", d.device.wait(Until.hasObject(By.textContains("harbour-$received")), 20_000)); d.tap("attachment.theirs"); d.find("photo.close"); d.tap("photo.close") }
+            if (received % 3 == 0) { assertTrue("no photo", d.device.wait(Until.hasObject(By.textContains("harbour-$received")), 20_000)); openPhoto() }
             if (round % 5 == 0) { sendFile(); sent++; received++; assertTrue("no answer to the file", d.device.wait(Until.hasObject(By.text("Answer $received")), 30_000)) }
             d.back()
             d.tap("chat.Οικογένεια"); d.find("bubble.theirs"); d.back()
@@ -65,7 +82,7 @@ class SoakTest {
             assertEquals("the app was restarted", pid, d.pid)
             memory(start).let { samples += it; log.appendText("%.2f,%d,%d,%d,%d\n".format(java.util.Locale.ROOT, it.minutes, it.total, it.java, it.native, round)); Log.i("Soak", "round $round ${it.total} KB") }
         }
-        log.appendText("# answers received $received, files sent $sent\n"); assertTrue("no files were sent", sent > 0 || minutes < 5)
+        log.appendText("# answers received $received, files sent $sent, taps repeated $missed\n"); assertTrue("no files were sent", sent > 0 || minutes < 5)
         val crashes = d.shell("logcat -d -b crash,main,system").lines().filter { ("FATAL EXCEPTION" in it || "ANR in" in it || "Fatal signal" in it) }
         assertEquals("crashes", emptyList<String>(), crashes)
         // After warming up, the last third must not be higher than the first third by more than a tenth.
