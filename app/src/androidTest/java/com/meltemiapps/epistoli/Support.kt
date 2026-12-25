@@ -3,6 +3,7 @@ package com.meltemiapps.epistoli
 import android.content.Context
 import androidx.test.platform.app.InstrumentationRegistry
 import com.meltemiapps.epistoli.core.*
+import com.meltemiapps.epistoli.drive.*
 import com.meltemiapps.epistoli.keys.*
 import com.meltemiapps.epistoli.messaging.*
 import java.io.Closeable
@@ -20,14 +21,18 @@ inline fun <reified T : Throwable> throws(body: () -> Unit): T {
 /** A folder two or more phones use as their transport. */
 fun sharedFolder() = File(context.cacheDir, "shared-${UUID.randomUUID()}").apply { mkdirs() }
 
-/** One phone: the app's real stores, Keystore key and database, under a name of its own. */
-class Phone(name: String?, val root: File = sharedFolder()) : Closeable {
-    val options = Environment.Options("test-${UUID.randomUUID()}", root, File(root, "backup-${UUID.randomUUID()}"))
+fun driveServer(root: File) = FakeDriveServer(File(root, "drive"), GoogleSignIn.appId(context))
+fun pretend(server: FakeDriveServer, vararg accounts: String) = Environment.PretendDrive(FakeSignIn(context, server, accounts.toList()), server.base, server.apiKey)
+
+/** One phone, on a shared folder or, with [server], on a pretend Google Drive: the app's real stores, Keystore key and database, under a name of its own. */
+class Phone(name: String?, val root: File = sharedFolder(), val server: FakeDriveServer? = null) : Closeable {
+    val account = "${UUID.randomUUID()}@example.com"
+    val options = Environment.Options("test-${UUID.randomUUID()}", server?.let { pretend(it, account) }, if (server == null) loopbackDelivery(root) else null, backupFolder = File(root, "backup-${UUID.randomUUID()}"))
     var env = Environment.open(context, options)
     lateinit var me: Identity
     lateinit var messenger: Messenger
 
-    init { if (name != null) use(env.identities.create(name)) }
+    init { if (name != null) use(if (server == null) env.identities.create(name) else env.identities.create(name, env.connect(server.token(account), null, newCode = true)).also { env.settled() }) }
 
     fun use(identity: Identity) { me = identity; messenger = Messenger(me, env.contacts, env.conversations, env.transport(me)) }
     fun code() = ContactCodec.code(me)

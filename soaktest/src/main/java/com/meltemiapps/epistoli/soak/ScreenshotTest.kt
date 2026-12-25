@@ -29,7 +29,7 @@ class ScreenshotTest {
     }
 
     @Test fun settings() {
-        d.start("demo.data"); d.tap("chats.settings"); d.find("settings.backup.update"); shot("04-settings-backup"); d.find("settings.acknowledgements"); shot("18-settings-end")
+        d.start("demo.data"); d.tap("chats.settings"); d.find("settings.drive.change"); shot("36-settings-drive"); d.find("settings.backup.update"); shot("04-settings-backup"); d.find("settings.acknowledgements"); shot("18-settings-end")
         d.tap("settings.acknowledgements"); d.find("ack.GopenPGP"); shot("19-acknowledgements"); d.tap("ack.GopenPGP"); shot("20-acknowledgement"); d.back(); d.back()
         d.tap("settings.appearance"); d.find("appearance.aegean"); shot("21-appearance"); d.back()
         d.tap("settings.backup.update"); d.find("backup.existing"); shot("22-back-up-now"); d.back()
@@ -43,6 +43,8 @@ class ScreenshotTest {
         d.start("demo.data", "demo.welcomeBack"); d.find("welcome.title"); shot("05-welcome-back"); d.tap("welcome.restore"); d.find("restore.go"); shot("29-welcome-restore")
         d.start("demo.data", "demo.keyChange", background = "sunset"); d.tap("chat.Nikos"); d.find("banner.keychange"); shot("30-key-changed"); d.type("chat.field", "Is it you?"); d.tap("chat.send"); d.find("keychange.send"); shot("31-key-changed-send"); d.tap("dialog.cancel")
         d.tap("chat.title"); d.find("warning.keychange"); shot("32-key-changed-contact")
+        d.start("demo.data"); d.tap("chats.settings"); d.tap("settings.backup.erase"); d.tap("settings.backup.confirmErase"); d.type("erase.field", "ERASE"); d.tap("erase.go")
+        d.type("restore.passphrase", PASSPHRASE); d.tap("restore.go"); d.find("connect.title"); shot("35-connect-drive")
         for (b in listOf("olive", "night")) { d.start("demo.data", background = b); d.find("chats.qr"); if (d.tablet) d.tap("chat.Alex"); shot("33-$b") }
         if (d.tablet) { d.start("demo.data"); d.find("chats.qr"); check(d.device.hasObject(By.text("No chat selected"))); shot("34-no-chat") }
     }

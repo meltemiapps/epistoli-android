@@ -8,22 +8,21 @@ object Brand {
     const val VERSION = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
 }
 
-/** Features the screens may only mention once they ship, so nothing promises what this build can't do. */
-object Features {
-    /** Messages travel through the people's own Google Drive (docs/DRIVE_TRANSPORT.md). Off: they stay on this phone. */
-    const val GOOGLE_DRIVE = false
+/** What Google and contacts can find out. The same facts as in the privacy policy and docs/DRIVE_TRANSPORT.md. */
+object DriveCopy {
+    const val WHO_AND_WHEN = "Google can see who you message and when, as Apple can on iPhone. It can't read your messages, photos or files while PGP is on."
+    const val CONTACTS = "Anyone who has your code, or is in a group with you, can find out the name, photo and email address of your Google account."
+    const val PGP_OFF = "Google can read new messages, photos and files in this chat, and so can anyone who gets hold of the chat's link."
 }
 
-/** Shown in every chat until messages can be delivered. */
-const val NOT_DELIVERED = "Not delivered yet: this version keeps messages on this device. Nobody else receives them."
-
 object PrivacyCopy {
-    fun text(googleDrive: Boolean = Features.GOOGLE_DRIVE): String = listOf(
+    val text = listOf(
         "PGP for new chats: on. You can switch it off per chat.",
-        if (googleDrive) "Every message also travels over TLS." else "",
-        "No accounts, analytics, ads or tracking.",
-        if (googleDrive) "Nothing leaves your phone except to the people you message, through your own Google Drive."
-        else "This version keeps messages on this phone: sending to other phones comes with Google Drive in a later version.",
+        "Your messages wait in your own Google Drive and travel over TLS. We have no server and receive nothing.",
+        DriveCopy.WHO_AND_WHEN,
+        "With PGP off, Google can read that chat.",
+        DriveCopy.CONTACTS,
+        "No analytics, ads or tracking.",
         "A key backup, if you make one, goes only to the file you choose, locked with your passphrase.",
-    ).filter { it.isNotEmpty() }.joinToString(" ")
+    ).joinToString(" ")
 }

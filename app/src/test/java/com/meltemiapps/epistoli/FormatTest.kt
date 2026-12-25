@@ -1,7 +1,6 @@
 package com.meltemiapps.epistoli
 
 import com.meltemiapps.epistoli.core.*
-import com.meltemiapps.epistoli.messaging.LoopbackLayout
 import com.meltemiapps.epistoli.messaging.TransportException
 import org.junit.Assert.*
 import org.junit.Test
@@ -134,6 +133,19 @@ class ContactRulesTest {
         throws<KeyOfferException.OwnCode> { apply(offer("aaaa", true, at = me), null) }
         val nikos = Contact(displayName = "Nikos", address = address("loopback:nikos"), keys = listOf(ContactKey("aaaa", ByteArray(0), KeySource.SCANNED_IN_PERSON, 1.0)))
         assertEquals("Nikos", throws<KeyOfferException.KeyBelongsToAnotherContact> { apply(offer("aaaa", true), null, nikos) }.name)
+    }
+
+    /** Someone who changed Google account: the same key, a new address. */
+    @Test fun aKnownKeyMayMoveOnlyWhenGivenDirectly() {
+        fun nikos(source: KeySource) = Contact(displayName = "Νίκος", address = address("gdrive:old-1234567"), keys = listOf(ContactKey("aaaa", ByteArray(0), source, 1.0)))
+        fun move(c: Contact, inPerson: Boolean, direct: Boolean = true, at: Contact? = null) = ContactRules.apply(offer("aaaa", inPerson), at, c, "ffff", me, 5.0, direct)
+        val verified = nikos(KeySource.SCANNED_IN_PERSON); val pasted = nikos(KeySource.RECEIVED_OTHERWISE)
+        val (moved, how) = move(verified, true); assertEquals(KeyOfferOutcome.Moved(verified.address), how)
+        assertTrue(moved.id == verified.id && moved.displayName == "Νίκος" && moved.address == maria && moved.isVerified)
+        assertTrue(move(pasted, true).first.isVerified); assertFalse(move(pasted, false).first.isVerified)
+        assertEquals("Νίκος", throws<KeyOfferException.NewAddressNeedsScan> { move(verified, false) }.name)
+        throws<KeyOfferException.KeyBelongsToAnotherContact> { move(verified, true, direct = false) }
+        throws<KeyOfferException.KeyBelongsToAnotherContact> { move(verified, true, at = apply(offer("bbbb", true), null).first) }
     }
 }
 

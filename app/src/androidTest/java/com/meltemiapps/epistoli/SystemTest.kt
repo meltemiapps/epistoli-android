@@ -26,7 +26,7 @@ class SystemTest {
     private val app = context.applicationContext as EpistoliApp
     private val root = sharedFolder()
     /** No backup folder: the backup is a file chosen with Android's picker, as in the shipping app. */
-    private val options = Environment.Options("systemtest", root)
+    private val options = Environment.Options("systemtest", other = loopbackDelivery(root))
     private lateinit var activity: ActivityScenario<MainActivity>
 
     @Before fun launch() { Environment.erase(context, options); BackupFile(context).forget()

@@ -32,12 +32,15 @@ class IdentityStore(private val store: SecretStore, private val wrapper: KeyWrap
     }
 
     /** Creates a new key pair. Replaces any existing identity. */
-    fun create(displayName: String, address: TransportAddress = newLoopbackAddress()): Identity =
+    fun create(displayName: String, address: TransportAddress): Identity =
         save(displayName, address, MailboxId.random(), SealedCrypto.generateIdentity(KEY_USER_ID))
 
     /** A new key pair for the same name and address: what contacts see when someone gets a new phone without a backup. */
     fun replaceKey(identity: Identity): Identity =
         save(identity.displayName, identity.address, identity.mailbox, SealedCrypto.generateIdentity(KEY_USER_ID))
+
+    /** The same key and name, reached somewhere else. */
+    fun move(identity: Identity, address: TransportAddress): Identity = save(identity.displayName, address, identity.mailbox, identity.privateKey)
 
     /** Stores an identity from a key backup. The fingerprint, mailbox and address stay the same. */
     fun restore(displayName: String, address: TransportAddress, mailbox: MailboxId, privateKey: PgpPrivateKey): Identity =
@@ -56,7 +59,6 @@ class IdentityStore(private val store: SecretStore, private val wrapper: KeyWrap
         const val ACCOUNT = "identity.wrapped"
         /** The OpenPGP user ID of every key: the person's name is only in the contact code, so the key reveals no name. */
         const val KEY_USER_ID = "-"
-        fun newLoopbackAddress() = TransportAddress.of("loopback", MailboxId.random().hex)!!
     }
 }
 

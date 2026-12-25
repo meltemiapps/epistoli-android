@@ -11,6 +11,7 @@ Code:
 
 An address is `scheme:value` (see `docs/CONTACT_CODE.md`). It travels in "My code" and identifies a person across key changes. A new phone gets a new key, but the person keeps the address.
 
+- `gdrive:<folder id>` or `gdrive:<folder id>/<resource key>`: a folder in the person's own Google Drive (`DRIVE_TRANSPORT.md`). What Android uses.
 - `loopback:<32 lowercase hex>`: a random 128-bit mailbox name chosen at onboarding.
 - `icloud:…` arrives in section 5.
 

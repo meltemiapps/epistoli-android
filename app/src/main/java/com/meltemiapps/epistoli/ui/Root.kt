@@ -71,6 +71,7 @@ fun App(model: AppModel, appearance: Appearance, router: Router) {
                 is AppModel.Phase.Failed -> FailedScreen(phase.message)
                 AppModel.Phase.Onboarding -> OnboardingScreen()
                 AppModel.Phase.WelcomeBack -> WelcomeBackScreen()
+                AppModel.Phase.ConnectDrive -> ConnectDriveScreen()
                 AppModel.Phase.Ready -> MainScreen()
             }
         }
@@ -166,6 +167,7 @@ private fun ChatsScreen() {
                 RoundButton(Icon.QR, "Add contact by QR code", "chats.qr") { router.open(Route.AddContact(scan = false)) }
                 RoundButton(Icon.SETTINGS, "Settings", "chats.settings", iconSize = 24.dp) { router.open(Route.Settings) }
             }
+            DriveBanner()
             val rows = model.chatRows
             if (rows.isEmpty()) Card(radius = 28.dp) {
                 Text("No contacts yet", weight = Semi)
@@ -185,7 +187,7 @@ private fun ChatsScreen() {
                 Row(Modifier.align(Alignment.End).testTag("chats.newGroup").glass(15.dp, Glass.NESTED).tap { router.open(Route.NewGroup) }.heightIn(min = 32.dp).padding(horizontal = 12.dp),
                     Arrangement.spacedBy(6.dp), Alignment.CenterVertically) { Icon(Icon.PLUS, 14.dp); Text("New group", size = 13.sp, weight = Semi) }
             }
-            Text("No accounts, no tracking, no data collected", Modifier.fillMaxWidth(), size = 12.sp, alpha = 0.85f, align = TextAlign.Center)
+            Text("No ads, no tracking, no servers of ours", Modifier.fillMaxWidth(), size = 12.sp, alpha = 0.85f, align = TextAlign.Center)
         }
     }
 }
@@ -198,7 +200,7 @@ private fun ChatListRow(row: ChatRow, onClick: () -> Unit) {
         is ChatRow.Chat -> {
             val c = row.conversation
             name = model.title(c); changed = model.keyChangedMembers(c).isNotEmpty()
-            subtitle = (if (c.pgp) "PGP" else if (Features.GOOGLE_DRIVE) "TLS" else "No PGP") + " · " + when (val m = c.lastMessage?.content) {
+            subtitle = (if (c.pgp) "PGP" else "PGP off") + " · " + when (val m = c.lastMessage?.content) {
                 null -> "no messages yet"
                 is MessageContent.Text -> m.text.replace('\n', ' ')
                 is MessageContent.Attachment -> m.info.name

@@ -29,7 +29,7 @@ EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 # Addresses that are meant to be public: GitHub noreply identities, Claude's co-author line, the
 # placeholder in CONTRIBUTING.md, and the app's support address (exactly that one, nothing else
 # at the domain).
-EMAIL_OK='@users\.noreply\.github\.com|noreply@anthropic\.com|you@example\.com|@example\.(com|org)|(^|[^A-Za-z0-9._%+-])support@meltemiapps\.co\.uk'
+EMAIL_OK='@users\.noreply\.github\.com|(^|[^A-Za-z0-9._%+-])noreply@github\.com|noreply@anthropic\.com|you@example\.com|@example\.(com|org)|(^|[^A-Za-z0-9._%+-])support@meltemiapps\.co\.uk'
 UDID='\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b|\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\b'
 # Other people's paths inside published libraries, and patterns that look for such paths, are allowed by "secret-scan:allow".
 DEVICE='Serial Number:? *[A-Z0-9]{8,}|[A-Za-z]+(’|'"'"')s (iPhone|iPad|Mac|MacBook|Pixel|Galaxy)|/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]+/'
@@ -43,7 +43,7 @@ while IFS= read -r f; do
   [[ -f "$f" ]] || continue
   [[ "$f" == scripts/secret_scan.sh ]] && continue
   # Signing material must never be tracked, whatever it holds.
-  case "$f" in *.jks|*.keystore|*.p12|*.pem|*signing.properties|*local.properties|*google-services.json|*client_secret*) report "signing or account file is tracked: $f" ;; esac
+  case "$f" in *.jks|*.keystore|*.p12|*.pem|*signing.properties|*local.properties|*drive.properties|*credentials*.properties|*google-services.json|*client_secret*) report "signing or account file is tracked: $f" ;; esac
   file -b --mime "$f" | grep -q 'charset=binary' && continue
   hits="$(grep -n -E "$EMAIL" "$f" | grep -v -E "$EMAIL_OK" | grep -v 'secret-scan:allow' || true)"
   [[ -n "$hits" ]] && report "email address in $f:"$'\n'"$hits"
@@ -52,6 +52,18 @@ while IFS= read -r f; do
   hits="$(grep -n -E "$DEVICE" "$f" | grep -v 'secret-scan:allow' || true)"
   [[ -n "$hits" ]] && report "device name, serial number or home path in $f:"$'\n'"$hits"
 done < <(git ls-files)
+
+# Google keys and client IDs, and the very values this computer builds with.
+google='AIza[0-9A-Za-z_-]{30,}|[0-9]{6,}-[0-9a-z]{20,}\.apps\.googleusercontent\.com|GOCSPX-[0-9A-Za-z_-]{10,}'
+hits="$(git grep -l -E "$google" -- . ':!scripts/secret_scan.sh' || true; git log -p --format= "$RANGE" -- | grep -c -E "^\+.*($google)" | grep -v '^0$' || true)"
+[[ -n "$hits" ]] && report "Google key or client ID in files or commits: $hits"
+if [[ -f drive.properties ]]; then
+  while IFS='=' read -r name value; do
+    [[ "$name" == DRIVE_API_KEY || "$name" == OAUTH_ANDROID_CLIENT_ID ]] && [[ ${#value} -ge 6 ]] || continue
+    # grep -c, not -q: -q stops reading early, git then fails, and pipefail would hide the hit.
+    if git grep -q -F -e "$value" || [[ "$(git log -p --format=%B "$RANGE" -- | grep -c -F -e "$value" || true)" != 0 ]]; then report "the value of $name is in the repository"; fi
+  done < drive.properties
+fi
 
 # 2. Commit messages, authors and committers of the commits being published.
 meta="$(git log --format='%H%n%an <%ae>%n%cn <%ce>%n%B' "$RANGE" --)"

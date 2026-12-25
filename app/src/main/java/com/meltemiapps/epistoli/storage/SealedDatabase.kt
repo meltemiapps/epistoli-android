@@ -68,6 +68,16 @@ class SealedDatabase private constructor(private val db: SQLiteDatabase) : Close
                 "CREATE INDEX message_order ON message(conversationId, lamport)",
                 "CREATE INDEX message_attachment ON message(attachmentId)",
             ),
+            // 1.0.0 (2): Google Drive delivery (drive/DriveState.kt).
+            listOf(
+                "CREATE TABLE driveValue (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+                "CREATE TABLE driveOwn (conversation TEXT PRIMARY KEY NOT NULL, folder TEXT NOT NULL)",
+                "CREATE TABLE driveInvited (conversation TEXT NOT NULL, person TEXT NOT NULL, PRIMARY KEY (conversation, person))",
+                "CREATE TABLE driveJoined (folder TEXT NOT NULL, owner TEXT NOT NULL, conversation TEXT NOT NULL, PRIMARY KEY (folder, owner))",
+                "CREATE TABLE driveDone (folder TEXT NOT NULL, id TEXT NOT NULL, rejected INTEGER NOT NULL, PRIMARY KEY (folder, id))",
+                // Where a contact, or (without one) we ourselves, could be reached before. Messages written to or from there still count.
+                "CREATE TABLE formerAddress (address TEXT PRIMARY KEY NOT NULL, contactId TEXT REFERENCES contact(id) ON DELETE CASCADE)",
+            ),
         )
 
         init { System.loadLibrary("sqlcipher") }

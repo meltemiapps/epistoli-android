@@ -3,6 +3,20 @@
 # No personal paths, only the two permissions, no tracking code, no test switches, 16 KB pages.
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
+if [ "$1" = --drive-key ]; then
+  # Only for what ships: the key is in the code, the client ID isn't.
+  python3 -I - "$2" "$EPI_ROOT/drive.properties" <<'P'
+import sys, zipfile
+values = dict(l.strip().split('=', 1) for l in open(sys.argv[2]) if '=' in l and not l.startswith('#'))
+z = zipfile.ZipFile(sys.argv[1]); data = [z.read(n) for n in z.namelist()]
+there = lambda name: any(values[name].encode() in d for d in data)
+bad = [] if there('DRIVE_API_KEY') else ['the Drive key is missing']
+bad += [f'{n} is in the bundle' for n in ('OAUTH_ANDROID_CLIENT_ID',) if values.get(n) and there(n)]
+for b in bad: print('check_bundle:', b)
+sys.exit(1 if bad else print('check_bundle: Drive key OK'))
+P
+  exit
+fi
 bundle="$1"; dir="$(mktemp -d "${TMPDIR:-/tmp}/bundle.XXXXXX")"; trap 'rm -rf "$dir"' EXIT
 unzip -q "$bundle" -d "$dir/aab"
 python3 -I - "$dir/aab" "$(id -un)" "$EPI_ROOT/gradle.properties" <<'P'
@@ -31,16 +45,21 @@ found = set(re.findall(r'android\.permission\.[A-Z_]+', text))
 # FileProvider and the profile installer name DUMP: it guards who may call them, the app doesn't ask for it.
 if found - {'android.permission.DUMP'} != {'android.permission.INTERNET', 'android.permission.CAMERA'}: fail(f'permissions: {sorted(found)}')
 own = set(re.findall(r'com\.[\w.]+\.permission\.\w+|com\.[\w.]+\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION|[\w.]*AD_ID\b', text))
-if own - {app + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'}: fail(f'other permissions: {sorted(own)}')
+# Google's library names REVOCATION_NOTIFICATION to guard one of its services; the app doesn't ask for it.
+if own - {app + '.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION', 'com.google.android.gms.auth.api.signin.permission.REVOCATION_NOTIFICATION'}: fail(f'other permissions: {sorted(own)}')
 if app not in text: fail('application id missing')
 if 'debuggable' in text: fail('debuggable is mentioned in the manifest')
 
 # 3. Code that must not be there.
 code = b''.join(d for n, d in files.items() if n.endswith('.dex'))
-for name in (b'com/google/firebase', b'com/google/android/gms', b'com/google/android/play', b'crashlytics', b'com/facebook', b'com/appsflyer', b'com/adjust', b'io/sentry', b'com/bugsnag',
+for name in (b'com/google/firebase', b'com/google/android/play', b'crashlytics', b'com/facebook', b'com/appsflyer', b'com/adjust', b'io/sentry', b'com/bugsnag',
              b'com/amplitude', b'com/mixpanel', b'com/segment', b'com/onesignal', b'com/posthog', b'google-analytics', b'com/unity3d', b'com/applovin', b'firebaseio.com'):
     if name.lower() in code.lower(): fail(f'tracking or service code: {name.decode()}')
-for name in (b'demo.data', b'DemoData', b'harbor velvet candle', b'StrictMode$ThreadPolicy$Builder;->penaltyDeath'):
+# Of Google's own code, only what signing in needs. No measurement, ads, location or push.
+allowed = ('auth', 'common', 'base', 'tasks', 'dynamic', 'dynamite', 'fido', 'internal', 'signin', 'security', 'actions', 'stable')
+for part in sorted({m.decode() for m in re.findall(rb'com/google/android/gms/([a-z_]+)', code)}):
+    if part not in allowed: fail(f'Google code that is not for signing in: {part}')
+for name in (b'demo.data', b'DemoData', b'FakeDrive', b'FakeSignIn', b'LoopbackTransport', b'harbor velvet candle', b'StrictMode$ThreadPolicy$Builder;->penaltyDeath'):
     if name in code: fail(f'test or demo code: {name.decode()}')
 urls = {u.decode() for u in re.findall(rb'https?://[\w./-]+', code)}
 print('web addresses in the code:', ', '.join(sorted(urls)) or 'none')
