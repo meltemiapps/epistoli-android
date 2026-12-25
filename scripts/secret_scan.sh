@@ -29,7 +29,7 @@ EMAIL='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 # Addresses that are meant to be public: GitHub noreply identities, Claude's co-author line, the
 # placeholder in CONTRIBUTING.md, and the app's support address (exactly that one, nothing else
 # at the domain).
-EMAIL_OK='@users\.noreply\.github\.com|noreply@anthropic\.com|you@example\.com|@example\.(com|org)|(^|[^A-Za-z0-9._%+-])support@meltemiapps\.co\.uk'
+EMAIL_OK='@users\.noreply\.github\.com|(^|[^A-Za-z0-9._%+-])noreply@github\.com|noreply@anthropic\.com|you@example\.com|@example\.(com|org)|(^|[^A-Za-z0-9._%+-])support@meltemiapps\.co\.uk'
 UDID='\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b|\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\b'
 # Other people's paths inside published libraries, and patterns that look for such paths, are allowed by "secret-scan:allow".
 DEVICE='Serial Number:? *[A-Z0-9]{8,}|[A-Za-z]+(’|'"'"')s (iPhone|iPad|Mac|MacBook|Pixel|Galaxy)|/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]+/'
