@@ -4,6 +4,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.crypto.SealedCrypto
 import com.meltemiapps.epistoli.crypto.SealedCryptoException
+import com.meltemiapps.epistoli.drive.*
 import com.meltemiapps.epistoli.keys.*
 import com.meltemiapps.epistoli.messaging.*
 import com.meltemiapps.epistoli.storage.*
@@ -87,6 +88,20 @@ class StorageTest {
         assertTrue(bytes.isNotEmpty() && !bytes.contains("SQLite format") && !bytes.contains("secret title") && !bytes.contains("CREATE TABLE"))
         throws<SealedStorageException> { SealedDatabase.open(file, ByteArray(32) { 8 }) }
         SealedDatabase.open(file, key).use { db -> assertEquals("a very secret title", db.first("SELECT title FROM conversation") { it.text("title") }) }
+        file.parentFile!!.deleteRecursively()
+    }
+
+    /** A database from 1.0.0 (1), which had none of the Drive tables, keeps what is in it. */
+    @Test fun databaseOfTheFirstVersionIsBroughtUpToDate() {
+        val file = File(context.cacheDir, "db-${UUID.randomUUID()}/x.sqlite"); val key = ByteArray(32) { 7 }
+        SealedDatabase.open(file, key).use { db ->
+            db.execute("INSERT INTO conversation (id, owner, title, pgp, lamport, createdAt, lastActivity) VALUES ('c','x:y','kept',1,0,0,0)")
+            for (t in db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'drive%'") { it.text("name") }.also { assertEquals(5, it.size) }) db.execute("DROP TABLE $t")
+            db.execute("PRAGMA user_version = 1")
+        }
+        SealedDatabase.open(file, key).use { db ->
+            assertEquals("kept", db.first("SELECT title FROM conversation") { it.text("title") }); val state = StoredDriveState(db); state.account = DriveAccount("1", null); assertEquals("1", state.account!!.id)
+        }
         file.parentFile!!.deleteRecursively()
     }
 

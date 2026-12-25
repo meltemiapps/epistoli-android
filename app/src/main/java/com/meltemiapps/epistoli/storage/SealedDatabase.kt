@@ -68,6 +68,14 @@ class SealedDatabase private constructor(private val db: SQLiteDatabase) : Close
                 "CREATE INDEX message_order ON message(conversationId, lamport)",
                 "CREATE INDEX message_attachment ON message(attachmentId)",
             ),
+            // 1.0.0 (2): Google Drive delivery (drive/DriveState.kt).
+            listOf(
+                "CREATE TABLE driveValue (name TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)",
+                "CREATE TABLE driveOwn (conversation TEXT PRIMARY KEY NOT NULL, folder TEXT NOT NULL)",
+                "CREATE TABLE driveInvited (conversation TEXT NOT NULL, person TEXT NOT NULL, PRIMARY KEY (conversation, person))",
+                "CREATE TABLE driveJoined (folder TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL)",
+                "CREATE TABLE driveDone (folder TEXT NOT NULL, id TEXT NOT NULL, rejected INTEGER NOT NULL, PRIMARY KEY (folder, id))",
+            ),
         )
 
         init { System.loadLibrary("sqlcipher") }

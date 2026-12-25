@@ -223,36 +223,133 @@ class MessagingTest {
         for (chat in listOf(id, group)) assertEquals(MessagingError.OLD_IDENTITY, throws<MessagingException> { a.messenger.send("After", chat) }.error)
         assertEquals(listOf("Before"), a.texts(id)); assertNotEquals(id, a.chat(b)); a.messenger.send("New chat", a.chat(b))
     }
+}
 
-    /** The real messenger, keys and stores over the Drive transport and a pretend Google Drive (docs/DRIVE_TRANSPORT.md). */
-    @Test fun overGoogleDrive() {
-        val drive = FakeDrive()
-        val people = listOf("Eleni", "Alex", "Sofia").map { Phone(null) to drive.account(it).let { d -> d to DriveTransport.createDoor(d) } }
-        try {
-            for ((p, account) in people) {
-                p.use(p.env.identities.create("P", account.second))
-                val state = DriveState(driveStore(p), PlainWrapper)
-                p.messenger = Messenger(p.me, p.env.contacts, p.env.conversations, DriveTransport(account.first, p.me.address, state, { p.env.contacts.all().filter { !it.isBlocked }.map { it.address } }, { drive.clock }))
-            }
-            val (a, b, c) = people.map { it.first }
-            befriend(a, b, c)
-            a.messenger.send("Καλημέρα", a.chat(b))
-            assertEquals(1, b.messenger.receive().joined); assertEquals(listOf("Καλημέρα"), b.texts(b.chat(a)))
-            b.messenger.send(OutgoingAttachment(ByteArray(300_000) { (it * 7).toByte() }, "photo.jpg", "image/jpeg", AttachmentSource.PHOTOS), b.chat(a))
-            assertEquals(1, a.messenger.receive().received); assertEquals(2, a.messages(a.chat(b)).size)
-            assertEquals("someone else's invitation can't be read", 0, c.messenger.receive().received)
-            val group = a.messenger.createGroup("Οικογένεια", listOf(a.contact(b), a.contact(c))).id
-            a.messenger.send("Hello all", group); b.messenger.receive(); c.messenger.receive()
-            c.messenger.send("Hi from Sofia", group); a.messenger.receive(); b.messenger.receive()
-            assertEquals(listOf("Hello all", "Hi from Sofia"), b.texts(group)); assertEquals(b.texts(group), a.texts(group))
-            for (i in drive.items.values) i.data?.let { d -> for (t in listOf("Καλημέρα", "Hello all", "Sofia", "photo.jpg")) assertFalse(d.contains(t)) }
-            b.env.contacts.setBlocked(b.contact(a).id, true); a.messenger.send("Blocked", a.chat(b)); b.messenger.receive()
-            assertFalse("Blocked" in b.texts(b.chat(a)))
-        } finally { people.forEach { it.first.close() } }
+/** The real messenger, keys, stores and web client against a pretend Google Drive that answers web requests (docs/DRIVE_TRANSPORT.md). */
+@RunWith(AndroidJUnit4::class)
+class DriveMessagingTest {
+    private fun phones(vararg names: String, friends: Boolean = true, body: (FakeDriveServer, List<Phone>) -> Unit) {
+        val root = sharedFolder(); val server = driveServer(root); val list = names.map { Phone(it, root, server) }
+        try { if (friends) befriend(*list.toTypedArray()); body(server, list) } finally { list.forEach { it.close() }; server.close(); root.deleteRecursively() }
+    }
+    private fun photo(size: Int = 300_000) = OutgoingAttachment(ByteArray(size) { (it * 7).toByte() }, "photo.jpg", "image/jpeg", AttachmentSource.PHOTOS)
+    private fun Phone.restart() { env.close(); env = Environment.open(context, options); use(env.identities.load()!!) }
+    private fun Phone.move(server: FakeDriveServer, account: String) { env.connect(server.token(account), me, newCode = true); use(env.identities.load()!!); env.settled() }
+
+    @Test fun messagesPhotosAndGroups() = phones("Eleni", "Alex", "Sofia") { server, (a, b, c) ->
+        a.messenger.send("Καλημέρα", a.chat(b))
+        assertEquals(1, b.messenger.receive().joined); assertEquals(listOf("Καλημέρα"), b.texts(b.chat(a)))
+        b.messenger.send(photo(), b.chat(a))
+        assertEquals(1, a.messenger.receive().received); val got = a.messages(a.chat(b)).last(); assertArrayEquals(photo().data, a.env.conversations.attachmentData(got.id))
+        assertEquals("someone else's invitation can't be read", 0, c.messenger.receive().received)
+        val group = a.messenger.createGroup("Οικογένεια", listOf(a.contact(b), a.contact(c))).id
+        a.messenger.send("Hello all", group); b.messenger.receive(); c.messenger.receive()
+        c.messenger.send("Hi from Sofia", group); a.messenger.receive(); b.messenger.receive()
+        assertEquals(listOf("Hello all", "Hi from Sofia"), b.texts(group)); assertEquals(b.texts(group), a.texts(group))
+        for (i in server.files()) { val d = server.data(i); for (t in listOf("Καλημέρα", "Hello all", "Sofia", "photo.jpg", a.me.address.value)) if (t != a.me.address.value || !i.name.endsWith(".json")) assertFalse("${i.name}: $t", d.contains(t)) }
+        for (i in server.items.values) assertTrue(i.name, Regex("(c-|door-)?[0-9a-f-]{36}(\\.json|\\.blob|\\.invite)?").matches(i.name))
+        // Each account changes only its own files, and others' are read with the app's key alone.
+        assertTrue(server.requests.none { it.account == null && it.method != "GET" }); assertTrue(server.requests.any { it.account == null && it.path.startsWith("/drive/v3/files/") })
+        for (p in listOf(a, b, c)) { p.restart(); assertEquals(0, p.messenger.receive().received) }
+        b.messenger.send("After a restart", b.chat(a)); assertEquals(1, a.messenger.receive().received)
+        assertEquals("one folder for each chat and writer, and one door each", 4 + 3, server.items.values.count { it.isFolder })
     }
 
-    private fun driveStore(p: Phone) = FileSecretStore(File(p.root, "drive-${p.me.fingerprint.hex}"))
-    private object PlainWrapper : KeyWrapper { override fun wrap(secret: ByteArray) = secret; override fun unwrap(wrapped: ByteArray) = wrapped }
+    @Test fun largestAttachmentAndManyPages() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send(photo(MAX_ATTACHMENT_BYTES), a.chat(b)); assertEquals(1, b.messenger.receive().received)
+        server.pageLimit = 3; repeat(8) { a.messenger.send("n$it", a.chat(b)) }
+        assertEquals(8, b.messenger.receive().received); assertEquals(List(8) { "n$it" }, b.texts(b.chat(a)))
+    }
+
+    @Test fun blockedPeoplesMessagesNeverTurnUp() = phones("Eleni", "Alex") { _, (a, b) ->
+        b.env.contacts.setBlocked(b.contact(a).id, true); a.messenger.send("While blocked", a.chat(b)); b.messenger.receive(); assertEquals(null, b.env.conversations.conversation(b.chat(a))?.lastMessage)
+        b.messenger.receive(); b.env.contacts.setBlocked(b.contact(a).id, false); assertEquals(0, b.messenger.receive().received)
+        a.messenger.send("After", a.chat(b)); b.messenger.receive(); assertEquals(listOf("After"), b.texts(b.chat(a)))
+    }
+
+    @Test fun deletedChatFolderIsMadeAgain() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("One", a.chat(b)); b.messenger.receive()
+        server.of(a.account).filter { it.name.startsWith("c-") }.forEach(server::deleteForGood)
+        a.messenger.send("Two", a.chat(b)); b.messenger.receive(); assertEquals(listOf("One", "Two"), b.texts(b.chat(a)))
+        server.items.values.first { it.owner == a.account && it.name.startsWith("door-") }.let(server::deleteForGood)
+        throws<TransportException.DoorGone> { (a.env.transport(a.me) as DriveTransport).check() }
+    }
+
+    @Test fun lostAccessStopsSendingButNotReceiving() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("One", a.chat(b)); b.messenger.receive(); b.messenger.send("Two", b.chat(a))
+        server.granted -= a.account; server.expireTokens(); server.token(b.account); server.granted += b.account
+        a.restart(); throws<TransportException.AccountUnavailable> { a.messenger.send("Three", a.chat(b)) }; assertEquals(1, a.messenger.receive().received)
+        assertEquals("nothing half sent is kept", listOf("One", "Two"), a.texts(a.chat(b)))
+        // Connected again with the same account: same address. With another one: refused unless a new code is wanted.
+        assertEquals(a.me.address, a.env.connect(server.token(a.account), a.me, newCode = false)); a.messenger.send("Three", a.chat(b)); assertEquals(1, b.messenger.receive().received)
+        throws<Environment.OtherAccountException> { a.env.connect(server.token("other@example.com"), a.me, newCode = false) }
+        a.messenger.send("Still the first account", a.chat(b)); assertTrue(server.of("other@example.com").isEmpty())
+    }
+
+    @Test fun tokensThatRunOutAreRenewed() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("One", a.chat(b)); server.expireTokens(); a.messenger.send("Two", a.chat(b)); server.slowDowns = 1; a.messenger.send("Three", a.chat(b)); b.messenger.receive()
+        assertEquals(listOf("One", "Two", "Three"), b.texts(b.chat(a)))
+    }
+
+    @Test fun problemsWithTheAccount() = phones("Eleni", "Alex") { server, (a, b) ->
+        server.full += a.account; assertEquals(DriveProblem.Kind.FULL, throws<DriveProblem> { a.messenger.send("One", a.chat(b)) }.kind); server.full -= a.account
+        server.noSharing += "school@example.com"; Phone(null, a.root, server).use { p ->
+            assertEquals(DriveProblem.Kind.SHARING_FORBIDDEN, throws<DriveProblem> { p.env.connect(server.token("school@example.com"), null, newCode = true) }.kind)
+        }
+        assertTrue("nothing is left behind", server.of("school@example.com").isEmpty())
+        server.offline = true; throws<java.io.IOException> { a.messenger.send("One", a.chat(b)) }; throws<java.io.IOException> { b.messenger.receive() }; server.offline = false
+        a.messenger.send("One", a.chat(b)); assertEquals(1, b.messenger.receive().received)
+    }
+
+    /** Another Google account: a new code. The chats go on, on both phones, once each has the other's address. */
+    @Test fun movingToAnotherAccountKeepsTheChats() = phones("Eleni", "Alex", "Sofia") { server, (a, b, c) ->
+        a.messenger.send("Before", a.chat(b)); b.messenger.receive(); b.messenger.send("Yes", b.chat(a)); a.messenger.receive()
+        val group = a.messenger.createGroup("Family", listOf(a.contact(b), a.contact(c))).id; a.messenger.send("All", group); b.messenger.receive(); c.messenger.receive()
+        val old = a.me; a.move(server, "new@example.com")
+        assertTrue(a.me.address != old.address && a.me.fingerprint == old.fingerprint && a.me.mailbox == old.mailbox); a.restart()
+        assertEquals(listOf("Before", "Yes"), a.texts(a.chat(b))); assertTrue(a.env.conversations.conversations().all { it.owner == a.me.address }); assertTrue(a.messages(a.chat(b)).first().sender == a.me.address)
+        a.messenger.send("Too early", a.chat(b)); assertEquals("not known by the new address yet", 0, b.messenger.receive().received)
+        val offer = ContactCodec.read(a.code(), KeySource.SCANNED_IN_PERSON); throws<KeyOfferException.NewAddressNeedsScan> { b.env.accept(ContactCodec.read(a.code(), KeySource.RECEIVED_OTHERWISE), b.me) }
+        for (p in listOf(b, c)) assertEquals(KeyOfferOutcome.Moved(old.address), p.env.accept(offer, p.me).second)
+        b.messenger.receive(); assertEquals(listOf("Before", "Yes", "Too early"), b.texts(b.chat(a))); assertEquals(a.chat(b), b.chat(a)); assertEquals(2, b.env.conversations.conversations().size)
+        b.messenger.send("Welcome", b.chat(a)); a.messenger.receive(); assertEquals("Welcome", a.texts(a.chat(b)).last())
+        a.messenger.send("Group too", group); assertEquals(1, b.messenger.receive().received); c.messenger.receive(); assertEquals(listOf("All", "Group too"), c.texts(group))
+        c.messenger.send("Fine", group); a.messenger.receive(); assertEquals("Fine", a.texts(group).last())
+    }
+
+    /** Version 1.0.0 (1) gave everyone an address that led nowhere. */
+    @Test fun fromTheFirstVersion() = phones("Alex") { server, (b) ->
+        Phone(null, b.root, server).use { a ->
+            a.use(a.env.identities.create("Eleni", IdentityStore.newLoopbackAddress().also { assertTrue(DriveRef.of(it) == null) }).also { assertTrue(a.env.needsDrive(it)) }.let { a.env.move0(it, server.token(a.account)); a.env.identities.load()!! })
+            assertFalse(a.env.needsDrive(a.me)); befriend(a, b); a.messenger.send("Hello", a.chat(b)); assertEquals(1, b.messenger.receive().received)
+        }
+    }
+    private fun Environment.move0(me: Identity, token: String) { connect(token, me, newCode = true); settled() }
+
+    /** The app was stopped after the chats had the new address and before the key did. */
+    @Test fun anInterruptedMoveIsFinished() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("Before", a.chat(b)); val door = DriveTransport.createDoor(server.drive("new@example.com")); val old = a.me.address
+        a.env.conversations.replaceAddress(old, door); a.env.drive.state.moving = door
+        a.restart(); assertEquals(door, a.me.address); assertNull(a.env.drive.state.moving); assertEquals(listOf("Before"), a.texts(a.chat(b)))
+    }
+
+    @Test fun aNewPhoneWithTheBackupFindsTheChats() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("One", a.chat(b)); b.messenger.receive()
+        Phone(null, a.root, server).use { n ->
+            n.use(n.env.restore(b.contents())); assertTrue(n.env.needsDrive(n.me)); assertEquals(b.me.address, n.env.connect(server.token(b.account), n.me, newCode = false))
+            assertFalse(n.env.needsDrive(n.me)); assertEquals(1, n.messenger.receive().received); n.messenger.send("Two", n.chat(a)); assertEquals(1, a.messenger.receive().received)
+        }
+    }
+
+    /** What the phone remembers about Drive is in the encrypted database and says nothing in the clear. */
+    @Test fun rememberedThings() = phones("Eleni", "Alex") { _, (a, b) ->
+        a.messenger.send("One", a.chat(b)); b.messenger.receive(); val s = b.env.drive.state; val folder = s.joined().single(); val id = UUID.randomUUID(); val other = UUID.randomUUID()
+        assertEquals(a.me.address, folder.second); s.setDone("x", id, rejected = true); s.setDone("x", other, rejected = false); assertEquals(setOf(id, other), s.done("x")); s.retryRejected(); assertEquals(setOf(other), s.done("x"))
+        s.keepOnly("x", emptySet()); assertTrue(s.done("x").isEmpty()); s.tidied = 5.5; assertEquals(5.5, s.tidied, 0.0); assertEquals(a.account, a.env.drive.state.account!!.email)
+        a.env.drive.state.forgetOwn(); assertTrue(a.env.drive.state.ownFolders().isEmpty()); s.clear(); assertTrue(s.joined().isEmpty() && s.account == null)
+        a.env.close(); val all = context.noBackupFilesDir.walkTopDown().filter { it.isFile && a.options.name in it.path && a.root.path !in it.path }.toList(); assertTrue(all.isNotEmpty())
+        for (f in all) for (t in listOf(a.account, b.me.address.value.substringBefore('/'))) assertFalse(f.path, f.readBytes().contains(t)); a.env = Environment.open(context, a.options)
+    }
 }
 
 /** Real data made by the iPhone app's own code, and the same made here for it to read (scripts/interop.sh). */

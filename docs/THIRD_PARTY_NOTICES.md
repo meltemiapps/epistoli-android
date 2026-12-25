@@ -1,6 +1,6 @@
 # Third-party notices
 
-This app is licensed GPL-3.0-only. It includes the components below, all under licences compatible with GPL-3.0. The BSD, MIT and Apache licences require their copyright notices to be reproduced with binary distributions, so this file is bundled into the app and shown in Settings › Acknowledgements.
+This app is licensed GPL-3.0-only. It includes the components below. All are under licences compatible with GPL-3.0 except the Google Play services libraries, which aren't free software: the app's `LICENSE` has an additional permission for them. The BSD, MIT and Apache licences require their copyright notices to be reproduced with binary distributions, so this file is bundled into the app and shown in Settings › Acknowledgements.
 
 Format (the app parses it, and a test checks it): each table row's Component is exactly the title of a `###` section below, which holds that component's licence text.
 
@@ -18,8 +18,9 @@ Format (the app parses it, and a test checks it): each table row's Component is 
 | LibTomCrypt | bundled with SQLCipher | Public domain | github.com/libtom/libtomcrypt | Ciphers and hashes for the encrypted database |
 | EFF Large Wordlist | 2016-07-18 | CC-BY-3.0 | eff.org/dice | Words for generated backup passphrases |
 | AndroidX | Compose 1.13.1, CameraX 1.7.0 and others | Apache-2.0 | android.googlesource.com/platform/frameworks/support | Screens, camera, app lifecycle |
-| Kotlin | 2.5.0; coroutines 1.11.0; serialization 1.13.0 | Apache-2.0 | github.com/JetBrains/kotlin, github.com/Kotlin | Standard library, background work, JSON |
+| Kotlin | 2.5.0; coroutines 1.11.0 (with its Play services helper); serialization 1.13.0 | Apache-2.0 | github.com/JetBrains/kotlin, github.com/Kotlin | Standard library, background work, JSON |
 | ZXing | 3.6.0 | Apache-2.0 | github.com/zxing/zxing | Drawing and reading QR codes |
+| Google Play services client libraries | play-services-auth 22.0.0 and the libraries it depends on | Android Software Development Kit License | maven.google.com (no source published) | Asking for access to the app's own files in Google Drive |
 | Guava | 33.3.1 | Apache-2.0 | github.com/google/guava | Used by CameraX |
 | Dagger and Inject annotations | 2.59 | Apache-2.0 | github.com/google/dagger | Used by CameraX |
 | Annotation libraries | JSpecify, Error Prone, J2ObjC, JSR-305, AutoValue, JetBrains | Apache-2.0 | github.com/jspecify/jspecify and others | Compile-time hints in the libraries above |
@@ -952,6 +953,23 @@ https://creativecommons.org/licenses/by/3.0/us/
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+```
+
+### Google Play services client libraries
+
+```
+Copyright Google LLC.
+
+com.google.android.gms: play-services-auth, play-services-auth-api-phone,
+play-services-auth-base, play-services-base, play-services-basement,
+play-services-fido and play-services-tasks.
+
+Licensed under the Android Software Development Kit License Agreement:
+https://developer.android.com/studio/terms.html
+
+These libraries are not free software, and their source is not published.
+Epistoli for Android is GPL-3.0-only with an additional permission, under
+section 7 of that license, to be combined with them (see LICENSE).
 ```
 
 ### Guava

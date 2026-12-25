@@ -16,12 +16,12 @@ class ContactStore(private val db: SealedDatabase) {
     fun contact(id: UUID): Contact? = all().firstOrNull { it.id == id }
 
     /** Applies a scanned or pasted key (see [ContactRules]) and saves the result, atomically. */
-    fun offer(offer: OfferedKey, me: Identity, now: Double = nowSeconds()): Pair<Contact, KeyOfferOutcome> = db.write {
+    fun offer(offer: OfferedKey, me: Identity, now: Double = nowSeconds(), direct: Boolean = false): Pair<Contact, KeyOfferOutcome> = db.write {
         val all = all()
         val existing = all.firstOrNull { it.address == offer.address }
         val sameKey = all.firstOrNull { it.currentKey.fingerprint == offer.fingerprint }
-        val result = ContactRules.apply(offer, existing, sameKey, me.fingerprint.hex, me.address, now)
-        save(result.first, isNew = existing == null, now = now)
+        val result = ContactRules.apply(offer, existing, sameKey, me.fingerprint.hex, me.address, now, direct)
+        save(result.first, isNew = result.second == KeyOfferOutcome.Added, now = now)
         result
     }
 
@@ -48,7 +48,7 @@ class ContactStore(private val db: SealedDatabase) {
                 c.id.upper, c.displayName, c.address.raw, c.keyChangedAt, now, c.mailbox?.hex, c.blockedAt)
         } else {
             // The person may have renamed the contact; a code's name never overwrites it.
-            db.execute("UPDATE contact SET keyChangedAt = ?, mailbox = ? WHERE id = ?", c.keyChangedAt, c.mailbox?.hex, c.id.upper)
+            db.execute("UPDATE contact SET address = ?, keyChangedAt = ?, mailbox = ? WHERE id = ?", c.address.raw, c.keyChangedAt, c.mailbox?.hex, c.id.upper)
         }
         db.execute("DELETE FROM contactKey WHERE contactId = ?", c.id.upper)
         for (k in c.keys) {

@@ -5,11 +5,13 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 cd "$EPI_ROOT"
 [[ -f build/release/signing.properties ]] || { echo "release: build/release/signing.properties is missing" >&2; exit 1; }
+grep -q '^DRIVE_API_KEY=.' drive.properties 2>/dev/null || { echo "release: drive.properties has no DRIVE_API_KEY, so no messages could be read" >&2; exit 1; }
 prop() { sed -n "s/^epistoli\.$1=//p" gradle.properties; }
 out="build/release/epistoli-$(prop versionName)-$(prop versionCode).aab"
 ./gradlew --console=plain -q :app:bundleRelease
 cp app/build/outputs/bundle/release/app-release.aab "$out"
 "$JAVA_HOME/bin/jarsigner" -verify "$out" | grep -q 'jar verified' || { echo "release: the bundle isn't signed" >&2; exit 1; }
 scripts/check_bundle.sh "$out"
+scripts/check_bundle.sh --drive-key "$out"
 cp app/build/outputs/mapping/release/mapping.txt "build/release/mapping-$(prop versionCode).txt"
 shasum -a 256 "$out"

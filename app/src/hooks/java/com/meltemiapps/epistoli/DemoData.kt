@@ -5,6 +5,7 @@ import androidx.core.graphics.createBitmap
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.crypto.PgpPublicKey
 import com.meltemiapps.epistoli.crypto.SealedCrypto
+import com.meltemiapps.epistoli.drive.DriveTransport
 import com.meltemiapps.epistoli.keys.Identity
 import com.meltemiapps.epistoli.keys.IdentityStore
 import com.meltemiapps.epistoli.keys.KeyBackupContents
@@ -24,9 +25,12 @@ object DemoData {
     /** Today at 09:41, the time the screenshots show in the status bar. */
     private fun clock() = LocalDate.now().atTime(LocalTime.of(9, 41)).atZone(ZoneId.systemDefault()).toEpochSecond().toDouble()
 
-    fun seed(env: Environment, now: Double = clock(), keyChange: Boolean = false) {
+    const val ACCOUNT = "eleni@example.com"
+
+    fun seed(env: Environment, server: FakeDriveServer, now: Double = clock(), keyChange: Boolean = false) {
         fun ago(minutes: Int) = now - minutes * 60
-        val me = env.identities.create("Eleni")
+        val me = env.identities.create("Eleni", env.connect(server.token(ACCOUNT), null, newCode = true)); env.settled()
+        fun person(name: String) = Person(name, DriveTransport.createDoor(server.drive("${UUID.randomUUID()}@example.com")), SealedCrypto.publicKey(SealedCrypto.generateIdentity(IdentityStore.KEY_USER_ID)))
         val grandma = person("Γιαγιά Μαρίνα"); val alex = person("Alex"); val nikos = person("Nikos"); val rena = person("Θεία Ρένα"); val sofia = person("Sofia")
         val day = 60 * 24
         listOf(grandma, alex, nikos, rena, sofia).forEachIndexed { i, p ->
@@ -46,8 +50,6 @@ object DemoData {
         env.ledger.record(contents, sealed, ago(20))
         env.marker.write()
     }
-
-    private fun person(name: String) = Person(name, IdentityStore.newLoopbackAddress(), SealedCrypto.publicKey(SealedCrypto.generateIdentity(IdentityStore.KEY_USER_ID)))
 
     private fun chat(env: Environment, me: Identity, people: List<Person>, title: String?, now: Double, vararg lines: Line) {
         val id = if (people.size == 1) ConversationId.direct(me.address, people[0].address)!! else ConversationId.newGroup()

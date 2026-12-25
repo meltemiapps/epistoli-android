@@ -32,7 +32,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.util.UUID
 
-/** Every flow, on the real screens, with a second real phone on the same loopback folder. */
+/** Every flow, on the real screens, with a second real phone, over the same pretend Google Drive. */
 @RunWith(AndroidJUnit4::class)
 class FlowTest {
     @get:Rule val ui = createEmptyComposeRule()
@@ -40,18 +40,20 @@ class FlowTest {
     private val app = context.applicationContext as EpistoliApp
     private val root = sharedFolder()
     private val backupFolder = File(root, "my-backup")
-    private val options = Environment.Options("uitest", root, backupFolder)
+    private val server = driveServer(root)
+    private val mine = "me@example.com"; private val another = "another@example.com"
+    private val options = Environment.Options("uitest", pretend(server, mine, another), lookEvery = 300, backupFolder = backupFolder)
     private val phones = mutableListOf<Phone>()
     private lateinit var activity: ActivityScenario<MainActivity>
 
     @Before fun launch() { Environment.erase(context, options); context.getSharedPreferences("app.uitest", 0).edit().clear().commit(); switch(options); open() }
     private fun open() { activity = ActivityScenario.launch(MainActivity::class.java) }
     private fun switch(o: Environment.Options) = runBlocking { withContext(Dispatchers.Main) { app.router.clear(); app.model.offerBackup = false; app.model.switchTo(o) } }
-    @After fun close() { activity.close(); phones.forEach { it.close() }; root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
+    @After fun close() { activity.close(); phones.forEach { it.close() }; server.close(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
 
     // Helpers
 
-    private fun phone(name: String) = Phone(name, root).also { phones += it }
+    private fun phone(name: String) = Phone(name, root, server).also { phones += it }
     private fun node(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true)
     private fun count(tag: String) = ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size
     private fun until(what: String, condition: () -> Boolean) = try { ui.waitUntil(what, 15_000, condition) } catch (e: ComposeTimeoutException) {
@@ -75,11 +77,15 @@ class FlowTest {
     private fun never(text: String) = ui.onAllNodesWithText(text, substring = true, useUnmergedTree = true).assertCountEquals(0)
     private fun enabled(tag: String, yes: Boolean) { await(tag); node(tag).let { if (yes) it.assertIsEnabled() else it.assertIsNotEnabled() } }
     private fun back() = tap("header.back")
+    /** Back to the chats list, however many pages are open. */
+    private fun home() { var n = 0; while (count("chats.qr") == 0) { back(); ui.waitForIdle(); check(n++ < 5) } }
     private fun textOf(tag: String) = node(tag).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("") { it.text }
 
     private fun onboard(name: String = "Eleni") {
-        type("onboarding.name", name); tap("onboarding.create"); await("chats.qr")
+        type("onboarding.name", name); tap("onboarding.create"); google(mine); await("chats.qr")
     }
+    /** On the pretend Google screen. */
+    private fun google(account: String) { await("fake.$account"); node("fake.$account").performClick() }
     private fun paste(code: String) { tap("chats.qr"); ui.onNodeWithText("Scan").performClick(); type("scan.paste.field", code); tap("scan.paste.check"); await("result.accept") }
     private fun notNow() { await("dialog.cancel"); tap("dialog.cancel"); gone("dialog") }
     /** Me, on the screen, and Nikos, who has my code; I add him from his. */
@@ -116,7 +122,7 @@ class FlowTest {
         onboard("Ελένη"); sees("No contacts yet"); assertEquals("Ελένη", app.model.identity!!.displayName)
         tap("chats.qr"); await("mycode.qr"); sees(app.model.identity!!.fingerprint.grouped.take(24)); tap("mycode.copy"); sees("Copied")
         ui.runOnUiThread { assertEquals(app.model.myCode, context.getSystemService(ClipboardManager::class.java).primaryClip!!.getItemAt(0).text) }
-        back(); tap("chats.settings"); await("settings.version"); assertEquals("1.0.0 (1)", textOf("settings.version")); sees("Not backed up"); enabled("settings.backup.erase", false)
+        back(); tap("chats.settings"); await("settings.version"); assertEquals("1.0.0 (2)", textOf("settings.version")); sees("Not backed up"); enabled("settings.backup.erase", false)
         // Closed and opened again: straight to the chats, same key.
         val key = app.model.identity!!.fingerprint
         activity.close(); switch(options); open(); await("chats.qr"); assertEquals(key, app.model.identity!!.fingerprint)
@@ -146,7 +152,7 @@ class FlowTest {
     @Test fun pgpOffAndOn() {
         val nikos = withNikos(scanned = true)
         await("badge.verified"); tap("contact.message"); sees("Keys checked by QR code"); tap("chat.pgp"); await("pgp.confirmOff"); tap("dialog.cancel"); gone("dialog"); sees("End-to-end encrypted")
-        tap("chat.pgp"); tap("pgp.confirmOff"); sees("PGP off: messages are signed"); await("banner.notdelivered"); sees("You turned PGP off for this chat"); send("Open"); sees("Encrypted in transit only")
+        tap("chat.pgp"); tap("pgp.confirmOff"); sees("PGP off: Google can read new messages, photos and files in this chat"); sees("You turned PGP off for this chat"); send("Open"); sees("Google can read it")
         ui.waitUntil(10_000) { nikos.messenger.receive().received > 0 }; val chat = nikos.chat(phonesMe(nikos))
         ui.waitUntil(10_000) { nikos.messenger.receive(); nikos.messages(chat).size == 2 }
         nikos.messenger.setPgp(true, chat); sees("Nikos turned PGP on for this chat"); sees("PGP on: only the people")
@@ -165,7 +171,7 @@ class FlowTest {
 
     @Test fun blockUnblockRenameDelete() {
         val nikos = withNikos(); val chat = nikos.chat(phonesMe(nikos))
-        tap("contact.block"); tap("confirmBlock"); await("contact.blockedNote"); nikos.messenger.send("Hello?", chat); Thread.sleep(2500); assertTrue(app.model.conversations.isEmpty())
+        tap("contact.block"); tap("confirmBlock"); await("contact.blockedNote"); nikos.messenger.send("Hello?", chat); Thread.sleep(4000); assertTrue(app.model.conversations.isEmpty())
         tap("contact.message"); await("chat.blocked"); assertEquals(0, count("chat.field")); tap("chat.unblock"); await("chat.field")
         nikos.messenger.send("Back again", chat); sees("Back again"); never("Hello?")
         tap("chat.menu"); tap("menu.block"); tap("confirmBlock"); await("chat.blocked"); tap("chat.menu"); tap("menu.block"); gone("chat.blocked")
@@ -214,7 +220,7 @@ class FlowTest {
     }
 
     @Test fun appearance() {
-        onboard(); tap("chats.settings"); tap("settings.appearance"); sees("No accounts, analytics, ads or tracking.")
+        onboard(); tap("chats.settings"); tap("settings.appearance"); sees("No analytics, ads or tracking."); sees("Google can see who you message and when, as Apple can on iPhone.")
         for (p in listOf("sunset", "olive", "night", "aegean")) { tap("appearance.$p"); ui.waitUntil(5000) { node("appearance.$p").fetchSemanticsNode().config[SemanticsProperties.Selected] } }
         answering(MediaStore.ACTION_PICK_IMAGES, file("wall.jpg", DemoData.harbour())) { tap("appearance.photos") }; sees("Choose another photo…")
         answering(MediaStore.ACTION_PICK_IMAGES, file("bad.jpg", ByteArray(50))) { tap("appearance.photos") }; sees("Couldn't use this photo")
@@ -243,7 +249,7 @@ class FlowTest {
         withNikos(); back(); val words = backUp(); val key = app.model.identity!!.fingerprint
         tap("settings.backup.erase"); tap("settings.backup.confirmErase"); await("erase.field"); enabled("erase.go", false); type("erase.field", "erase"); enabled("erase.go", false); type("erase.field", "ERASE"); tap("erase.go")
         await("restore.found"); await("onboarding.terms"); type("restore.passphrase", "harbor lanturn velvet "); await("restore.passphrase.unrecognized"); sees("Word 2 isn't in the word list"); tap("restore.go"); await("restore.error")
-        type("restore.passphrase", words.replaceFirstChar { it.uppercase() }); tap("restore.go"); await("chat.Nikos"); assertEquals(key, app.model.identity!!.fingerprint)
+        type("restore.passphrase", words.replaceFirstChar { it.uppercase() }); tap("restore.go"); await("connect.title"); await("connect.terms"); tap("connect.go"); google(mine); await("chat.Nikos"); assertEquals(key, app.model.identity!!.fingerprint)
         tap("chats.settings"); sees("Backed up ")
     }
 
@@ -307,5 +313,52 @@ class FlowTest {
         await("chat.field"); device.unfreezeRotation()
         // And opening another page on top, then coming back.
         node("chat.field").assert(hasText("half a mess")); tap("chat.menu"); tap("menu.view"); await("contact.message"); back(); await("chat.field"); node("chat.field").assert(hasText("half a mess"))
+    }
+
+    @Test fun googleSaysNoOrThePersonDoes() {
+        await("drive.whoAndWhen"); type("onboarding.name", "Eleni"); tap("onboarding.create"); google("cancel"); sees("nothing was allowed"); assertNull(app.model.identity)
+        tap("onboarding.create"); google(FakeSignIn.UNTICKED); sees("leave that box ticked")
+        server.noSharing += mine; tap("onboarding.create"); google(mine); sees("doesn't allow sharing by link"); assertNull(app.model.identity)
+        server.offline = true; tap("onboarding.create"); sees("no connection to Google Drive"); server.offline = false
+        tap("onboarding.create"); google(another); await("chats.qr"); tap("chats.settings"); sees(another); sees("Connected")
+    }
+
+    /** Access taken away at Google: said on the chats list, messages stay unsent, and connecting again puts it right. */
+    @Test fun connectingAgain() {
+        val nikos = withNikos(); server.granted -= mine; server.expireTokens(); tap("contact.message"); send("Are you there?"); await("chat.error"); sees("connect your Drive again")
+        ui.waitUntil(5000) { node("chat.field").fetchSemanticsNode().config[SemanticsProperties.EditableText].text == "Are you there?" }; assertEquals(0, count("bubble.mine"))
+        home(); await("drive.banner"); tap("drive.banner.open"); tap("settings.drive.again"); google(another); await("settings.drive.other")
+        tap("settings.drive.again"); google(mine); sees("Connected"); gone("settings.drive.again"); val address = app.model.identity!!.address
+        home(); gone("drive.banner"); ui.runOnUiThread { app.router.open(Route.Chat(app.model.conversations.firstOrNull()?.id ?: ConversationId.direct(address, nikos.me.address)!!)) }
+        send("Now?"); await("bubble.mine"); ui.waitUntil(10_000) { nikos.messenger.receive().received == 1 }
+    }
+
+    /** The same person with another account: the chat goes on after a scan. */
+    @Test fun newCodeForAnotherAccount() {
+        val nikos = withNikos(); tap("contact.message"); send("Before"); await("bubble.mine"); val old = app.model.identity!!.address; ui.waitUntil(10_000) { nikos.messenger.receive().received == 1 }
+        home(); tap("chats.settings"); tap("settings.drive.change"); tap("settings.drive.confirmChange"); google(another); sees(another); assertNotEquals(old, app.model.identity!!.address)
+        val offer = ContactCodec.read(app.model.myCode!!, KeySource.SCANNED_IN_PERSON); assertTrue(nikos.env.accept(offer, nikos.me).second is KeyOfferOutcome.Moved)
+        nikos.messenger.send("Got your new code", nikos.chat(phonesMe(nikos))); home(); tap("chat.Nikos"); sees("Before"); sees("Got your new code")
+    }
+
+    @Test fun aContactWithANewCodeKeepsTheChat() {
+        val nikos = withNikos(scanned = true); tap("contact.message"); send("Before"); await("bubble.mine"); ui.waitUntil(10_000) { nikos.messenger.receive().received == 1 }; home()
+        nikos.env.connect(server.token("nikos.new@example.com"), nikos.me, newCode = true); nikos.use(nikos.env.identities.load()!!); nikos.env.settled()
+        tap("chats.qr"); ui.onNodeWithText("Scan").performClick(); type("scan.paste.field", nikos.code()); tap("scan.paste.check"); await("result.refused"); sees("Scan this code in person"); home()
+        scan(nikos); await("result.moved"); tap("result.accept"); await("contact.message"); if (app.model.offerBackup) notNow(); tap("contact.message"); sees("Before"); send("And after"); sees("And after")
+        ui.waitUntil(10_000) { nikos.messenger.receive().received == 1 }; assertEquals(listOf("Before", "And after"), nikos.texts(nikos.chat(phonesMe(nikos))))
+    }
+
+    /** Coming from 1.0.0 (1): the key and contacts are there, but the address leads nowhere. */
+    @Test fun updatingFromTheFirstVersion() {
+        activity.close(); Environment.erase(context, options); val key = Environment.open(context, options).run { val me = identities.create("Eleni", IdentityStore.newLoopbackAddress()); marker.write(); close(); me.fingerprint }
+        switch(options); open(); await("connect.title"); sees("Your code changes"); await("drive.whoAndWhen"); tap("connect.go"); google(mine); await("chats.qr")
+        assertEquals(key, app.model.identity!!.fingerprint); assertEquals("gdrive", app.model.identity!!.address.scheme)
+    }
+
+    @Test fun restoringWithAnotherAccount() {
+        withNikos(); back(); val words = backUp(); val old = app.model.identity!!.address
+        tap("settings.backup.erase"); tap("settings.backup.confirmErase"); type("erase.field", "ERASE"); tap("erase.go"); await("restore.found"); type("restore.passphrase", words); tap("restore.go")
+        tap("connect.go"); google(another); await("connect.other"); tap("connect.choose"); google(another); await("connect.other"); tap("connect.newCode"); google(another); await("chat.Nikos"); assertNotEquals(old, app.model.identity!!.address)
     }
 }

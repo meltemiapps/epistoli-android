@@ -6,6 +6,10 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import com.meltemiapps.epistoli.core.KeyOfferOutcome
+import com.meltemiapps.epistoli.core.OfferedKey
+import com.meltemiapps.epistoli.core.TransportAddress
+import com.meltemiapps.epistoli.drive.*
 import com.meltemiapps.epistoli.keys.*
 import com.meltemiapps.epistoli.messaging.*
 import com.meltemiapps.epistoli.storage.*
@@ -25,11 +29,17 @@ class Environment private constructor(
     /** Where things live. Tests and demo data use their own names, so they never touch a real identity. */
     class Options(
         val name: String = "main",
-        /** Tests and demo data: the loopback transport's folder, shared by two "phones". Without it nothing is delivered. */
-        val loopbackRoot: File? = null,
+        /** Tests and demo data: who to ask for sign-in, and where a pretend Drive answers. */
+        val drive: PretendDrive? = null,
+        /** Tests that need no Drive: another way to deliver. */
+        val other: OtherDelivery? = null,
+        /** How often to look for messages at most, in milliseconds. */
+        val lookEvery: Long = 10_000,
         /** Keeps the sealed backup in this folder instead of a file the person chooses. */
         val backupFolder: File? = null,
     )
+    class OtherDelivery(val newAddress: () -> TransportAddress, val transport: (Identity) -> Transport)
+    class PretendDrive(val signIn: DriveSignIn, val base: String, val apiKey: String)
 
     val identities = IdentityStore(secrets, wrapper)
     val contacts = ContactStore(database)
@@ -42,7 +52,65 @@ class Environment private constructor(
     val backups: KeyBackupStore = options.backupFolder?.let { FolderKeyBackupStore(it) } ?: backupFile!!
     val keyProtection get() = wrapper.protection()
 
-    fun transport(identity: Identity): Transport = options.loopbackRoot?.let { LoopbackTransport(it, identity.address) } ?: NoTransport()
+    val drive: DriveConnection = StoredDriveState(database).let { state ->
+        val app = GoogleSignIn.appId(context)
+        options.drive?.let { DriveConnection(state, it.signIn, it.apiKey, app, it.base) } ?: DriveConnection(state, GoogleSignIn(context), BuildConfig.DRIVE_API_KEY, app, DriveHttp.GOOGLE)
+    }
+
+    fun transport(identity: Identity): Transport = options.other?.transport?.invoke(identity)
+        ?: DriveTransport(drive.files, identity.address, drive.state, { contacts.all().map { it.address } })
+
+    /** No Drive yet, or none that this identity's code points to: after restoring on a new phone, or coming from version 1.0.0 (1). */
+    fun needsDrive(identity: Identity): Boolean = options.other == null && (DriveRef.of(identity.address) == null || drive.state.account == null)
+
+    /** The person's Drive is another account's than the one their code points to. */
+    class OtherAccountException : Exception("the code belongs to another Google account")
+
+    /**
+     * Connects the Google account [token] is for. Without an [identity] yet, returns the address for a new one.
+     * With one, it keeps its address if the account holds its door. Otherwise [newCode] says the person agreed to a
+     * new address, which their contacts have to scan; without that, this throws [OtherAccountException].
+     */
+    fun connect(token: String, identity: Identity?, newCode: Boolean): TransportAddress {
+        val files = drive.trying(token)
+        val account = files.account()
+        val state = drive.state
+        val door = identity?.let { DriveRef.of(it.address) }
+        if (door != null && !newCode) {
+            when (files.status(door)) {
+                FolderStatus.OWN -> {}
+                FolderStatus.TRASHED -> files.untrash(door)
+                FolderStatus.MISSING -> throw OtherAccountException()
+            }
+            drive.use(account)
+            return identity.address
+        }
+        val spare = state.spareDoor(account)?.takeIf { files.status(it) == FolderStatus.OWN }
+        val address = spare?.address ?: DriveTransport.createDoor(files).also { state.setSpareDoor(account, DriveRef.of(it)) }
+        if (identity != null) move(identity, address)
+        drive.use(account)
+        return address
+    }
+
+    /** The identity uses the door now. */
+    fun settled() { drive.state.account?.let { drive.state.setSpareDoor(it, null) } }
+
+    /** The address is in the chats and in the identity, two places, so it's written down until both have it. */
+    private fun move(identity: Identity, address: TransportAddress) {
+        database.write { conversations.replaceAddress(identity.address, address); drive.state.forgetOwn(); drive.state.moving = address }
+        finishMoving()
+    }
+
+    private fun finishMoving() {
+        val address = drive.state.moving ?: return
+        identities.load()?.let { identities.move(it, address) }
+        drive.state.moving = null
+    }
+
+    /** Saves a key the person was given directly. A known contact with a new address keeps their chats. */
+    fun accept(offer: OfferedKey, me: Identity) = database.write {
+        contacts.offer(offer, me, direct = true).also { (contact, outcome) -> if (outcome is KeyOfferOutcome.Moved) conversations.replaceAddress(outcome.from, contact.address) }
+    }
 
     /**
      * Replaces the identity and the contacts with a backup's. They are kept in two places, so what is
@@ -51,13 +119,18 @@ class Environment private constructor(
      */
     fun restore(contents: KeyBackupContents): Identity {
         secrets.set(RESTORING, wrapper.wrap(contents.encoded()))
-        return KeyBackup.restore(contents, identities, contacts).also { secrets.delete(RESTORING) }
+        return apply(contents)
     }
 
     private fun finishRestoring() {
         val wrapped = secrets.data(RESTORING) ?: return
-        KeyBackup.restore(KeyBackupContents.decode(wrapper.unwrap(wrapped)), identities, contacts)
-        secrets.delete(RESTORING)
+        apply(KeyBackupContents.decode(wrapper.unwrap(wrapped)))
+    }
+
+    private fun apply(contents: KeyBackupContents): Identity {
+        // What this phone knows about Drive belongs to the address. Another key can also open what this one couldn't.
+        if (identities.load()?.address != contents.address) drive.state.clear() else drive.state.retryRejected()
+        return KeyBackup.restore(contents, identities, contacts).also { secrets.delete(RESTORING) }
     }
 
     /** Tests: as if the app had been stopped just after a restore began. */
@@ -89,7 +162,7 @@ class Environment private constructor(
             val wrapper = KeystoreKeyWrapper(context, alias(options))
             val database = SealedDatabase.open(File(folder, "store.sqlite"), DatabaseKeyProvider(secrets, wrapper).key())
             val environment = Environment(context, options, wrapper, secrets, database, InstallMarker(context, File(folder, "install-marker")))
-            try { environment.finishRestoring() } catch (e: Exception) { database.close(); throw e }
+            try { environment.finishRestoring(); environment.finishMoving() } catch (e: Exception) { database.close(); throw e }
             return environment
         }
 

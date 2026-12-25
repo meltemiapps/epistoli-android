@@ -49,6 +49,7 @@ fun SettingsScreen() {
                 FingerprintView(id.fingerprint, Modifier.fillMaxWidth().padding(vertical = 4.dp), "Your fingerprint")
                 Caption("Your key is kept on this device. A backup is encrypted with your passphrase before it goes to the file you choose; without the passphrase nobody can open it.")
             }
+            DriveCard()
             BackupCard()
         }
         if (BuildConfig.DEBUG && !TestHooks.isDemo) Card(spacing = 10.dp) {
@@ -275,7 +276,7 @@ fun AppearanceScreen() {
         }
         Card(spacing = 10.dp) {
             Text("Privacy", weight = Semi)
-            Text(PrivacyCopy.text(), Modifier.testTag("appearance.privacy"), size = 14.sp, alpha = 0.95f)
+            Text(PrivacyCopy.text, Modifier.testTag("appearance.privacy"), size = 14.sp, alpha = 0.95f)
         }
     }
 }

@@ -12,6 +12,10 @@ fun quoted(name: String) = "\"${setting(name)}\""
 val signing = rootProject.file("build/release/signing.properties")
     .takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 
+/** The app's Google Drive key, in drive.properties at the top of the project: never in git. Without it, contacts' folders can't be read. */
+val driveKey: String = rootProject.file("drive.properties")
+    .takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }?.getProperty("DRIVE_API_KEY")?.trim().orEmpty()
+
 android {
     namespace = "com.meltemiapps.epistoli"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -46,19 +50,22 @@ android {
             signingConfig = signingConfigs.findByName("upload")
             // The version-control file AGP adds names this machine's folder state; not wanted in the bundle.
             vcsInfo { include = false }
+            buildConfigField("String", "DRIVE_API_KEY", "\"$driveKey\"")
         }
         /** The release build plus the demo-data switches: for the soak test and store screenshots. Never shipped. */
         create("demo") {
             initWith(getByName("release"))
+            // Test and demo builds have a pretend Drive (src/hooks) and never the real key.
+            buildConfigField("String", "DRIVE_API_KEY", "\"\"")
             applicationIdSuffix = ".demo"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }
-        debug { applicationIdSuffix = ".debug" }
+        debug { applicationIdSuffix = ".debug"; buildConfigField("String", "DRIVE_API_KEY", "\"\"") }
     }
     sourceSets {
-        getByName("debug") { kotlin.directories.add("src/hooks/java") }
-        getByName("demo") { kotlin.directories.add("src/hooks/java") }
+        getByName("debug") { kotlin.directories.add("src/hooks/java"); res.directories.add("src/hooks/res"); manifest.srcFile("src/hooks/AndroidManifest.xml") }
+        getByName("demo") { kotlin.directories.add("src/hooks/java"); res.directories.add("src/hooks/res"); manifest.srcFile("src/hooks/AndroidManifest.xml") }
         // The iPhone app's fixtures (interop/ios.zip).
         getByName("test") { kotlin.directories.add("src/sharedTest/java") }
         getByName("androidTest") { kotlin.directories.add("src/sharedTest/java"); assets.directories.add(rootProject.file("interop").path) }
@@ -123,6 +130,8 @@ dependencies {
     implementation(libs.camera.lifecycle)
     implementation(libs.camera.view)
     implementation(libs.zxing.core)
+    // Google's sign-in for Drive. Not free software: LICENSE has an exception for it.
+    implementation(libs.play.services.auth)
 
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.compose.bom))

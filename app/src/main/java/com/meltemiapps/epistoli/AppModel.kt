@@ -10,6 +10,7 @@ import androidx.core.content.edit
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.crypto.PgpPrivateKey
 import com.meltemiapps.epistoli.crypto.SealedCrypto
+import com.meltemiapps.epistoli.drive.*
 import com.meltemiapps.epistoli.keys.*
 import com.meltemiapps.epistoli.messaging.*
 import com.meltemiapps.epistoli.storage.KeystoreKeyWrapper
@@ -17,7 +18,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,6 +42,8 @@ class AppModel(private val context: Context, private var options: Environment.Op
         data object Onboarding : Phase
         /** The app was uninstalled keeping its data, and installed again. */
         data object WelcomeBack : Phase
+        /** There is a key, but this phone isn't connected to the Google Drive it needs. */
+        data object ConnectDrive : Phase
         data object Ready : Phase
     }
 
@@ -51,6 +56,15 @@ class AppModel(private val context: Context, private var options: Environment.Op
     var revision by mutableIntStateOf(0); private set
     /** The last send that failed, shown in the chat. */
     var sendError by mutableStateOf<String?>(null)
+    /** Chats with a message on its way to Drive, and how many. */
+    var sending by mutableStateOf<Map<ConversationId, Int>>(emptyMap()); private set
+    /** Texts that couldn't be sent, to be put back in the message field. */
+    var unsent by mutableStateOf<Map<ConversationId, String>>(emptyMap()); private set
+    /** What stops messages from going out until the person does something. */
+    enum class DriveTrouble { CONNECT_AGAIN, DOOR_GONE }
+    var driveTrouble by mutableStateOf<DriveTrouble?>(null); private set
+    /** The connected Google account's address, shown only to its owner. */
+    var driveAccount by mutableStateOf<String?>(null); private set
     /** Onboarding: a sealed key backup was found or chosen. */
     var foundBackup by mutableStateOf<ByteArray?>(null); private set
     var backupStatus by mutableStateOf<KeyBackupLedger.Status>(KeyBackupLedger.Status.None); private set
@@ -78,7 +92,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     private suspend fun reopen() {
         phase = Phase.Opening
-        identity = null; myCode = null; contacts = emptyList(); conversations = emptyList(); foundBackup = null; messenger = null
+        identity = null; myCode = null; contacts = emptyList(); conversations = emptyList(); foundBackup = null; messenger = null; unsent = emptyMap(); driveTrouble = null; driveAccount = null
         phase = try {
             class Opened(val env: Environment, val identity: Identity?, val contacts: List<Contact>, val state: LaunchState, val protection: String)
             val o = io {
@@ -93,7 +107,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
             when (o.state) {
                 LaunchState.ONBOARDING -> Phase.Onboarding
                 LaunchState.WELCOME_BACK -> Phase.WelcomeBack
-                LaunchState.READY -> { start(); Phase.Ready }
+                LaunchState.READY -> enter()
             }
         } catch (e: Exception) {
             env = null
@@ -110,15 +124,35 @@ class AppModel(private val context: Context, private var options: Environment.Op
     private suspend fun start() {
         val e = env ?: return
         val id = identity ?: return
-        messenger = Messenger(id, e.contacts, e.conversations, e.transport(id))
+        val transport = e.transport(id)
+        messenger = Messenger(id, e.contacts, e.conversations, transport)
+        driveAccount = io { e.drive.state.account?.email }
         reloadConversations()
+        lookNow()
+        // Google may have ended the connection, or the folder may have been deleted, while the app was closed.
+        if (transport is DriveTransport) scope.launch {
+            try { io { transport.check() }; if (messenger != null && env === e) driveTrouble = null }
+            catch (failure: Exception) { if (env === e) notice(failure) }
+        }
+    }
+
+    /** Whether [e] is something the person has to put right in their Google account. */
+    private fun notice(e: Exception) {
+        if (e is TransportException.AccountUnavailable) driveTrouble = DriveTrouble.CONNECT_AGAIN else if (e is TransportException.DoorGone) driveTrouble = DriveTrouble.DOOR_GONE
+    }
+
+    /** To the chats, or first to connecting Google Drive. */
+    private suspend fun enter(): Phase {
+        val e = env!!; val id = identity!!
+        if (io { e.needsDrive(id) }) { reloadConversations(); return Phase.ConnectDrive }
+        start()
+        return Phase.Ready
     }
 
     /** Onboarding or a restore finished: this installation is set up. */
     private suspend fun becomeReady() {
         io { env!!.marker.write() }
-        start()
-        phase = Phase.Ready
+        phase = enter()
     }
 
     /** Can't open the data: start again with nothing. The person confirms this first. */
@@ -130,11 +164,28 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     // Identity
 
-    suspend fun createIdentity(name: String) = alone {
+    /** First Google's permission for the app's own Drive files; the folder made there becomes the person's address. */
+    suspend fun askDrive(chooseAccount: Boolean): DriveSignIn.Answer = lasting { val e = env!!; io { e.drive.ask(chooseAccount) } }
+    suspend fun readDrive(result: android.content.Intent?): String? = lasting { val e = env!!; io { e.drive.read(result) } }
+    /** Whether a new identity needs a Drive. Not in tests that deliver another way. */
+    val usesDrive get() = options.other == null
+
+    suspend fun createIdentity(name: String, driveToken: String?) = alone {
         val e = env ?: return@alone
-        use(io { e.identities.create(name) })
+        use(io { e.identities.create(name, if (driveToken == null) options.other!!.newAddress() else e.connect(driveToken, null, newCode = true)).also { e.settled() } })
         becomeReady()
         refreshBackupStatus()
+    }
+
+    /** Connects this phone's key to a Drive: the one its code points to, or with [newCode] another. */
+    suspend fun connectDrive(token: String, newCode: Boolean) = alone {
+        val e = env ?: return@alone
+        val id = identity ?: return@alone
+        val moved = io { e.connect(token, id, newCode) != id.address }
+        if (moved) { messenger = null; use(io { e.settled(); e.identities.load() }) }
+        driveTrouble = null
+        becomeReady()
+        contactsChanged(prompt = moved && backupStatus != KeyBackupLedger.Status.None)
     }
 
     /** Welcome back › Use the key on this device. */
@@ -155,20 +206,22 @@ class AppModel(private val context: Context, private var options: Environment.Op
     fun preview(offer: OfferedKey): Pair<Contact, KeyOfferOutcome> {
         val id = identity ?: throw KeyOfferException.OwnCode()
         return ContactRules.apply(offer, contacts.firstOrNull { it.address == offer.address },
-            contacts.firstOrNull { it.currentKey.fingerprint == offer.fingerprint }, id.fingerprint.hex, id.address, nowSeconds())
+            contacts.firstOrNull { it.currentKey.fingerprint == offer.fingerprint }, id.fingerprint.hex, id.address, nowSeconds(), direct = true)
     }
 
     /** Saves [offer]. A new contact gets [name] (the person may change the suggested one). */
     suspend fun accept(offer: OfferedKey, name: String): Contact = lasting {
         val e = env!!
         val (contact, outcome) = io {
-            val r = e.contacts.offer(offer, identity!!)
+            val r = e.accept(offer, identity!!)
             if (r.second == KeyOfferOutcome.Added && name.trimmed() != r.first.displayName) e.contacts.rename(r.first.id, name)
             // A new or changed key may make set-aside messages readable.
             messenger?.retryRejected()
             r
         }
         contactsChanged(prompt = outcome != KeyOfferOutcome.Unchanged)
+        if (outcome is KeyOfferOutcome.Moved) reloadConversations()
+        lookNow()
         contacts.firstOrNull { it.id == contact.id } ?: contact
     }
 
@@ -208,14 +261,27 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     // Chats
 
-    /** Fetches while the app is on screen. Cancelled when it isn't. */
+    /** Set when there is a reason to look for messages soon. */
+    private val look = Channel<Unit>(Channel.CONFLATED)
+    fun lookNow() { look.trySend(Unit) }
+
+    /**
+     * Fetches while the app is on screen. Cancelled when it isn't. Drive can't call us, and each look costs a request
+     * per contact and chat, so the looks get further apart (six times at most) while nothing happens.
+     */
     suspend fun receiveWhileVisible() {
-        while (true) { receiveNow(); delay(1000) }
+        var quiet = 0
+        while (true) {
+            val before = revision
+            receiveNow()
+            quiet = if (revision != before) 0 else minOf(quiet + 1, PACE.size - 1)
+            if (withTimeoutOrNull(options.lookEvery * PACE[quiet]) { look.receive() } != null) quiet = 0
+        }
     }
 
     suspend fun receiveNow() = alone {
         val m = messenger ?: return@alone
-        val report = try { io { m.receive() } } catch (_: java.io.IOException) { return@alone } catch (_: TransportException) { return@alone }
+        val report = try { io { m.receive() } } catch (_: java.io.IOException) { return@alone } catch (e: TransportException) { notice(e); return@alone }
         if (report.received > 0 || report.joined > 0) {
             contacts = io { env?.contacts?.all() }.orEmpty()   // a group can introduce new members
             reloadConversations()
@@ -260,18 +326,26 @@ class AppModel(private val context: Context, private var options: Environment.Op
         io { m.createGroup(title, members) }.id.also { reloadConversations() }
     }
 
-    suspend fun send(text: String, id: ConversationId) = perform { it.send(text, id) }
-    suspend fun send(attachment: OutgoingAttachment, id: ConversationId) = perform { it.send(attachment, id) }
-    suspend fun setPgp(on: Boolean, id: ConversationId) = perform { it.setPgp(on, id) }
+    suspend fun send(text: String, id: ConversationId) = perform(id, text) { it.send(text, id) }
+    suspend fun send(attachment: OutgoingAttachment, id: ConversationId) = perform(id) { it.send(attachment, id) }
+    suspend fun setPgp(on: Boolean, id: ConversationId) = perform(id) { it.setPgp(on, id) }
 
     /** True if it was sent. */
-    private suspend fun perform(action: (Messenger) -> ChatMessage): Boolean = lasting {
+    private suspend fun perform(id: ConversationId, text: String? = null, action: (Messenger) -> ChatMessage): Boolean = lasting {
         val m = messenger
+        sending = sending + (id to (sending[id] ?: 0) + 1)
         sendError = if (m == null) "Couldn't send: messaging hasn't started yet. Try again in a moment."
-            else try { io { action(m) }; null } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; describe(e) }
+            else try { io { action(m) }; null } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; notice(e); describe(e) }
+        val sent = sendError == null
+        sending = ((sending[id] ?: 1) - 1).let { left -> if (left > 0) sending + (id to left) else sending - id }
+        if (!sent && text != null) unsent = unsent + (id to text)
         reloadConversations()
-        sendError == null
+        lookNow()
+        sent
     }
+
+    /** The text to put back in the message field, once. */
+    fun takeUnsent(id: ConversationId): String? = unsent[id]?.also { unsent = unsent - id }
 
     // Key backup
 
@@ -385,6 +459,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
     val environment: Environment? get() = env
 
     companion object {
+        private val PACE = intArrayOf(1, 1, 1, 2, 3, 6)
         const val OFFERED_ONCE = "backup.offeredOnce"
         const val OLD_IDENTITY = "This chat belongs to the key you had before. You can read it, but not write in it. Start a new chat instead."
 
@@ -404,7 +479,25 @@ class AppModel(private val context: Context, private var options: Environment.Op
                 MessagingError.OLD_IDENTITY -> OLD_IDENTITY
                 MessagingError.UNKNOWN_CONVERSATION -> "Couldn't send: this chat no longer exists."
             }
-            else -> "Couldn't send: ${e.message ?: e.javaClass.simpleName}"
+            is TransportException.UnsupportedAddress -> "Couldn't send: someone here has a code from an iPhone or from the first test version, which can't be reached through Google Drive. If they use Android, scan their code again."
+            is TransportException.DoorGone -> "Couldn't send: the folder your code points to is gone from your Google Drive. Open Settings to get a new code."
+            else -> "Couldn't send. " + describeDrive(e)
+        }
+
+        fun describeDrive(e: Exception): String = when (e) {
+            is TransportException.AccountUnavailable -> "Google needs you to connect your Drive again, in Settings."
+            is DriveProblem -> when (e.kind) {
+                DriveProblem.Kind.FULL -> "Your Google Drive is full. Make some room, then try again."
+                DriveProblem.Kind.SHARING_FORBIDDEN -> "This Google account doesn't allow sharing by link, which messages need. Work, school and children's accounts often don't. Choose a personal account."
+                DriveProblem.Kind.DRIVE_FORBIDDEN -> "The administrator of this Google account doesn't allow Drive apps. Choose a personal account."
+                DriveProblem.Kind.BUSY -> "Google Drive is busy. Try again in a few minutes."
+                DriveProblem.Kind.NOT_SET_UP -> "Google didn't accept this copy of the app. Update it from Google Play, or write to ${Brand.SUPPORT_EMAIL}."
+                DriveProblem.Kind.NO_GOOGLE_SERVICES -> "This device doesn't have Google Play services, which signing in to Google Drive needs."
+                DriveProblem.Kind.NOT_ALLOWED -> "The app wasn't allowed to use its files in Google Drive. Connect again and leave that box ticked."
+            }
+            is DriveHttp.HttpException -> "Google Drive answered with an error (${e.status}). Try again later."
+            is java.io.IOException -> "There's no connection to Google Drive. Check the internet connection and try again."
+            else -> e.message ?: e.javaClass.simpleName
         }
 
         fun describeBackup(e: Exception): String = when (e) {

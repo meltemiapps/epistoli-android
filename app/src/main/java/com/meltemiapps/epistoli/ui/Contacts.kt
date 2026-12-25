@@ -184,14 +184,14 @@ fun CheckCodeScreen(offer: OfferedKey) {
             val own = failure is KeyOfferException.OwnCode
             Card(Modifier.testTag("result.refused").semantics(mergeDescendants = true) {}, 10.dp, 24.dp, 28.dp, Alignment.CenterHorizontally) {
                 Icon(if (own) Icon.PERSON else Icon.WARNING, 48.dp)
-                Text(if (own) "This is your own code" else "Key already in use", size = 20.sp, weight = FontWeight.Bold)
-                Text(if (failure is KeyOfferException.KeyBelongsToAnotherContact) "This key belongs to your contact ${failure.name}. Codes can't be shared between people." else "Scan a family member's code instead.",
+                Text(if (own) "This is your own code" else if (failure is KeyOfferException.NewAddressNeedsScan) "Scan this code in person" else "Key already in use", size = 20.sp, weight = FontWeight.Bold)
+                Text(if (failure is KeyOfferException.NewAddressNeedsScan) "This is a new code for ${failure.name}, whose key you checked in person. To be sure it comes from them, scan it from their phone." else if (failure is KeyOfferException.KeyBelongsToAnotherContact) "This key belongs to your contact ${failure.name}. Codes can't be shared between people." else "Scan a family member's code instead.",
                     size = 15.sp, alpha = 0.9f, align = TextAlign.Center)
             }
             return@Page
         }
         val (contact, outcome) = preview.getOrThrow()
-        val shown = model.contact(offer.address)?.displayName ?: offer.displayName
+        val shown = if (outcome == KeyOfferOutcome.Added) offer.displayName else contact.displayName
         Card(padding = 20.dp, radius = 28.dp, align = Alignment.CenterHorizontally) {
             Text(shown, size = 20.sp, weight = FontWeight.Bold, align = TextAlign.Center)
             VerificationBadge(contact.isVerified)
@@ -210,10 +210,12 @@ fun CheckCodeScreen(offer: OfferedKey) {
                 else Note(Icon.SEAL, "Verified in person. If ${if (name.isEmpty()) "their" else "$name's"} key ever changes, you'll be warned before sending.")
             }
             is KeyOfferOutcome.KeyChanged -> if (outcome.warning) KeyChangeWarning(shown, app) else Note(Icon.SHIELD, "New key scanned in person. The old key is kept in the key history.")
+            is KeyOfferOutcome.Moved -> Note(Icon.CHECK, "The same key, with a new code: $shown now uses another Google Drive. Your chat with them goes on.", "result.moved")
             KeyOfferOutcome.Verified -> Note(Icon.SEAL, "You scanned this code in person. The contact is now Verified.")
             KeyOfferOutcome.Unchanged -> Note(Icon.CHECK, "You already have this key.")
         }
-        Button(when (outcome) { KeyOfferOutcome.Added -> "Add contact"; is KeyOfferOutcome.KeyChanged -> "Use new key"; KeyOfferOutcome.Verified -> "Mark as Verified"; KeyOfferOutcome.Unchanged -> "Done" },
+        if (model.usesDrive && com.meltemiapps.epistoli.drive.DriveRef.of(offer.address) == null) Note(Icon.WARNING, "This code is from an iPhone or from the first test version. You can save it, but messages between you can't be delivered.", "result.unreachable")
+        Button(when (outcome) { KeyOfferOutcome.Added -> "Add contact"; is KeyOfferOutcome.KeyChanged -> "Use new key"; KeyOfferOutcome.Verified -> "Mark as Verified"; is KeyOfferOutcome.Moved -> "Use new code"; KeyOfferOutcome.Unchanged -> "Done" },
             Modifier.testTag("result.accept"), busy = working) {
             working = true
             scope.launch {

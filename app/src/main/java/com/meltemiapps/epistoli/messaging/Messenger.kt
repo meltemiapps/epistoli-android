@@ -70,8 +70,7 @@ class Messenger(
         val recipients = recipients(conversation)
         val blobId = UUID.randomUUID()
         val blob = if (conversation.pgp) SealedCrypto.encrypt(attachment.data, recipients.map { it.key }, identity.privateKey) else attachment.data
-        prepare(id, recipients)
-        transport.putBlob(blob, blobId, id)
+        delivering(id, recipients) { transport.putBlob(blob, blobId, id) }
         val info = AttachmentInfo(blobId, Text.prefix(attachment.name, 200).ifEmpty { "attachment" }, attachment.mime,
             attachment.data.size.toLong(), attachment.source, sha256Hex(blob))
         return send(MessageContent.Attachment(info), id, attachment.data)
@@ -90,10 +89,15 @@ class Messenger(
             else Envelope(message.id, identity.address, Envelope.Mode.SIGNED, body, SealedCrypto.sign(body, identity.privateKey))).encoded()
         // Receivers refuse anything larger, so say so here instead of losing it there.
         if (envelope.size > Envelope.MAX_BYTES) throw MessagingException(MessagingError.MESSAGE_TOO_LONG)
-        prepare(id, recipients)
-        transport.deliver(envelope, message.id, id, recipients.map { it.address })
+        delivering(id, recipients) { transport.deliver(envelope, message.id, id, recipients.map { it.address }) }
         store.insert(message, attachmentData, now())
         return message
+    }
+
+    private fun delivering(id: ConversationId, recipients: List<Recipient>, action: () -> Unit) {
+        prepare(id, recipients)
+        // Someone deleted the chat's folder: a new one, with new invitations.
+        try { action() } catch (_: TransportException.FolderGone) { prepare(id, recipients); action() }
     }
 
     private fun prepare(id: ConversationId, recipients: List<Recipient>) {
@@ -163,19 +167,22 @@ class Messenger(
     /** Puts rejected envelopes back for another try, after a contact's new key is accepted. */
     fun retryRejected() = transport.retryRejected()
 
-    /** It names no sender on the outside, so each contact's key is tried; if none verifies, it waits. */
+    /**
+     * It names no sender on the outside. If the transport knows whose place it was in, only that contact's key is
+     * tried, and an invitation we can't open is for someone else: set aside. Otherwise every contact's is, and it waits.
+     */
     private fun processInvitation(item: InboxItem): Outcome {
         if (item.data.size > Invitation.MAX_BYTES) return Outcome.REJECTED
-        val (sender, body) = contacts.all().firstNotNullOfOrNull { c ->
+        val (sender, body) = contacts.all().filter { item.from == null || it.address == item.from }.firstNotNullOfOrNull { c ->
             try { c to SealedCrypto.decrypt(item.data, identity.privateKey, PgpPublicKey.of(c.currentKey.publicKey)) } catch (_: SealedCryptoException) { null }
-        } ?: return Outcome.WAITING
-        if (sender.isBlocked) return Outcome.BLOCKED
+        } ?: return if (item.from == null) Outcome.WAITING else Outcome.REJECTED
         val invitation = Invitation.decode(body)
         if (invitation.v != Invitation.VERSION || invitation.from != sender.address) return Outcome.REJECTED
         if (invitation.conversation.kind == ConversationKind.DIRECT &&
             invitation.conversation.directMembers.toSet() != setOf(identity.address, sender.address)) return Outcome.REJECTED
+        // From someone blocked too: each message is then dropped as it comes, and theirs still arrive once they're unblocked.
         transport.join(invitation)
-        return Outcome.JOINED
+        return if (sender.isBlocked) Outcome.BLOCKED else Outcome.JOINED
     }
 
     private fun process(item: InboxItem): Outcome {
