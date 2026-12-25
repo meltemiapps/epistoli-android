@@ -100,8 +100,9 @@ fun DriveBanner() {
     val router = LocalRouter.current
     val trouble = model.driveTrouble ?: return
     Card(Modifier.testTag("drive.banner"), spacing = 10.dp) {
-        Labelled(if (trouble == AppModel.DriveTrouble.CONNECT_AGAIN) "Google Drive isn't connected" else "Your code no longer works", Icon.WARNING, tint = Warning)
-        Text(if (trouble == AppModel.DriveTrouble.CONNECT_AGAIN) "You can still receive messages, but not send any." else "The folder it points to is gone from your Google Drive.", size = 14.sp)
+        Labelled(when (trouble) { AppModel.DriveTrouble.CONNECT_AGAIN -> "Google Drive isn't connected"; AppModel.DriveTrouble.DOOR_GONE -> "Your code no longer works"; AppModel.DriveTrouble.NOT_SET_UP -> "Messages can't be fetched" }, Icon.WARNING, tint = Warning)
+        Text(when (trouble) { AppModel.DriveTrouble.CONNECT_AGAIN -> "You can still receive messages, but not send any."; AppModel.DriveTrouble.DOOR_GONE -> "The folder it points to is gone from your Google Drive."; AppModel.DriveTrouble.NOT_SET_UP -> "Google didn't accept this copy of the app. Update it from Google Play, or write to ${Brand.SUPPORT_EMAIL}." }, size = 14.sp)
+        if (trouble == AppModel.DriveTrouble.NOT_SET_UP) return@Card
         Button("Open Settings", Modifier.testTag("drive.banner.open"), ButtonKind.SOFT) { router.open(Route.Settings) }
     }
 }
@@ -121,6 +122,7 @@ fun DriveCard() {
             null -> "Connected"
             AppModel.DriveTrouble.CONNECT_AGAIN -> "Not connected: messages can't be sent"
             AppModel.DriveTrouble.DOOR_GONE -> "The folder your code points to is gone"
+            AppModel.DriveTrouble.NOT_SET_UP -> "Google didn't accept this copy of the app"
         }, if (trouble == null) Icon.CHECK_CIRCLE else Icon.WARNING, Modifier.testTag("settings.drive.status"), 15.sp, if (trouble == null) androidx.compose.ui.graphics.Color.White else Warning)
         model.driveAccount?.let { ValueRow("Account", it) }
         if (connector.otherAccount) Text("That isn't the account your code belongs to. Choose the one you used before, or use another account with a new code.", Modifier.testTag("settings.drive.other"), size = 13.sp, weight = Semi)
@@ -130,6 +132,6 @@ fun DriveCard() {
         Caption("${DriveCopy.WHO_AND_WHEN} ${DriveCopy.CONTACTS}")
         Caption("${stringResource(R.string.app_name)} keeps your messages in folders whose names begin with “c-” and “door-”. Don't delete the folders. Your messages in them are cleared after 90 days, while you use the app.")
     }
-    if (confirming) Confirm("Get a new code?", "You choose the Google account to use. Your key, contacts and chats stay, but your code changes. Until your contacts scan the new one, nothing you send reaches them.",
+    if (confirming) Confirm("Get a new code?", "You choose the Google account to use. Your key, contacts and chats stay, but your code changes. Until your contacts scan the new one, nothing you send reaches them. If you change account, what you've already sent stays in the old account's Drive until you delete it there.",
         listOf(DialogAction("Choose account", "settings.drive.confirmChange") { newCode = true; connector.start(choose = true) }), onDismiss = { confirming = false })
 }

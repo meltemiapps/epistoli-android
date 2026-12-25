@@ -84,6 +84,10 @@ The contact scans the new code. A known key with a new address counts as the sam
 - A group's member list never moves a contact.
 - If the new address already belongs to another contact, it is refused.
 
+**Messages in between.** The phone remembers its own former addresses and its contacts'. A message that carries one still belongs in the same chat if it is signed with that person's key, so what a contact writes before scanning the new code arrives, and so does what they had written before moving. Only the other direction waits: what the person who moved sends reaches a contact once that contact has scanned the new code.
+
+**The old account.** The app can't tidy a Drive it is no longer connected to. What was sent from there stays, readable by link, until the person deletes it there. The app says so before the change.
+
 An iPhone still refuses such a code ("already in use"). It can't reach a `gdrive:` address in any case (`IOS_DRIVE_PLAN.md`).
 
 ## When something is missing
@@ -92,9 +96,19 @@ An iPhone still refuses such a code ("already in use"). It can't reach a `gdrive
 |---|---|
 | Access was taken away at Google, or ran out | Receiving goes on, since it needs no account. Sending says to connect again |
 | A chat folder was deleted | The next message makes a new one and invites everyone again |
-| A folder is in Drive's bin | It is taken out again |
+| A folder is in Drive's bin | It is taken out again. The app looks before writing, at most every five minutes |
+| The answer to an upload got lost | The app looks whether the file is there before it says that sending failed |
 | The door was deleted for good | The app says the code no longer works, and offers a new one |
 | Drive is full, sharing is forbidden, no connection | The message goes back into the text field, with the reason |
+
+## What a hostile contact can't do
+
+Anyone can put anything in their own folder. So:
+
+- Files are fetched one at a time, when it's their turn, and refused by size first. A file that can't be fetched, or that Google won't give out, affects only that message.
+- A folder is remembered with the person who named it. Naming someone else's folder doesn't take it over, and links to a door or to one's own folders are refused.
+- Each contact can have 60 chat folders looked at, and three for one chat: the newest.
+- A message that reuses the ID of another person's message is kept beside it, under an ID made from the sender and that ID.
 
 ## Untested
 

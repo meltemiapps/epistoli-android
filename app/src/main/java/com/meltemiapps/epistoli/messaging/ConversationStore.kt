@@ -56,6 +56,8 @@ class ConversationStore(private val db: SealedDatabase) {
         return out.toByteArray()
     }
 
+    fun sender(id: UUID): TransportAddress? = db.first("SELECT sender FROM message WHERE id = ?", id.upper) { it.text("sender") }?.let { TransportAddress.of(it) }
+
     fun hasMessage(id: UUID): Boolean = db.first("SELECT 1 AS n FROM message WHERE id = ?", id.upper) { true } ?: false
 
     /** Creates the conversation if it doesn't exist yet. Returns the stored one. */
@@ -96,6 +98,7 @@ class ConversationStore(private val db: SealedDatabase) {
      * from both addresses, so it gets a new one, the same on both phones once each has the other's new code.
      */
     fun replaceAddress(old: TransportAddress, new: TransportAddress): Unit = db.write {
+        if (old == new) return@write
         for (raw in query("SELECT id FROM conversation") { it.text("id") }) {
             val id = ConversationId.of(raw) ?: continue
             if (old !in id.directMembers) continue

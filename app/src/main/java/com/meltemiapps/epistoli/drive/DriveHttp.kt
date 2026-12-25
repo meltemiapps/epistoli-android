@@ -40,6 +40,9 @@ class DriveProblem(val kind: Kind) : IOException(kind.name) {
 class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, private val app: AppId, private val base: String = GOOGLE) : DriveFiles {
     class HttpException(val status: Int, val reason: String? = null) : IOException("Drive answered $status${reason?.let { " ($it)" }.orEmpty()}")
 
+    /** Not what was asked for, or far too much of it. */
+    class BadAnswerException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
     override fun account(): DriveAccount {
         val user = json(request("GET", "/drive/v3/about?fields=" + encode("user(permissionId,emailAddress)"), own = true))["user"] as? JsonObject ?: throw IOException("Drive's answer has no user")
         return expected { DriveAccount(user.string("permissionId"), user.optionalPrimitive("emailAddress")) }
@@ -80,6 +83,8 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
 
     override fun list(folder: DriveRef) = list("'${folder.id}' in parents and trashed = false", folder)
 
+    override fun has(folder: DriveRef, name: String) = list("'${folder.id}' in parents and name = '$name' and trashed = false", null).isNotEmpty()
+
     /** Everything this app put in the person's own Drive before [before]. With drive.file, Google shows us nothing else. */
     override fun ownBefore(before: Double) = list("'me' in owners and mimeType = '$BYTES' and trashed = false and createdTime < '${Instant.ofEpochSecond(before.toLong()).truncatedTo(ChronoUnit.SECONDS).toString().removeSuffix("Z")}'", null)
 
@@ -92,7 +97,7 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
             val o = json(request("GET", "/drive/v3/files?$query", folder == null, folder))
             for (e in o["files"] as? JsonArray ?: throw IOException("Drive's answer has no files")) {
                 val f = e as? JsonObject ?: continue
-                try { files += DriveFile(DriveRef.of(f.string("id") + f.optionalPrimitive("resourceKey")?.let { "/$it" }.orEmpty()) ?: continue, f.string("name"), f.optionalPrimitive("size")?.toLongOrNull() ?: 0, Instant.parse(f.string("createdTime")).toEpochMilli() / 1000.0) }
+                try { if (f.string("name").length <= MAX_NAME) files += DriveFile(DriveRef.of(f.string("id") + f.optionalPrimitive("resourceKey")?.let { "/$it" }.orEmpty()) ?: continue, f.string("name"), f.optionalPrimitive("size")?.toLongOrNull() ?: 0, Instant.parse(f.string("createdTime")).toEpochMilli() / 1000.0) }
                 catch (_: WireException) { } catch (_: DateTimeParseException) { }
             }
             page = expected { o.optionalPrimitive("nextPageToken") } ?: return files
@@ -105,7 +110,7 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
 
     override fun delete(file: DriveRef) { try { request("DELETE", "/drive/v3/files/${file.id}", own = true) } catch (e: HttpException) { if (e.status != 404) throw e } }
 
-    private fun <T> expected(body: () -> T): T = try { body() } catch (e: WireException) { throw IOException("unexpected answer from Drive", e) }
+    private fun <T> expected(body: () -> T): T = try { body() } catch (e: WireException) { throw BadAnswerException("unexpected answer from Drive", e) }
     private fun ref(o: JsonObject) = expected { DriveRef.of(o.string("id") + o.optionalPrimitive("resourceKey")?.let { "/$it" }.orEmpty()) } ?: throw IOException("unexpected file id")
     private fun json(data: ByteArray): JsonObject = expected { Wire.read(data) { it } }
     private fun encode(s: String) = URLEncoder.encode(s, "UTF-8")
@@ -147,14 +152,14 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
             if (body != null) { c.doOutput = true; c.setRequestProperty("Content-Type", type); c.setFixedLengthStreamingMode(body.size); c.outputStream.use { it.write(body) } }
             val status = c.responseCode
             if (status !in 200..299) throw HttpException(status, c.errorStream?.use { reason(read(it, 64 * 1024)) })
-            if (c.contentLengthLong > limit) throw IOException("too large")
+            if (c.contentLengthLong > limit) throw BadAnswerException("too large")
             return c.inputStream.use { read(it, limit) }.also { finished = true }
         } finally { if (!finished) c.disconnect() }   // otherwise the connection is kept for the next call
     }
 
     private fun read(input: InputStream, limit: Long): ByteArray {
         val out = ByteArrayOutputStream(); val buffer = ByteArray(64 * 1024)
-        while (true) { val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n); if (out.size() > limit) throw IOException("too large") }
+        while (true) { val n = input.read(buffer); if (n < 0) break; out.write(buffer, 0, n); if (out.size() > limit) throw BadAnswerException("too large") }
         return out.toByteArray()
     }
 
@@ -171,6 +176,8 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
         private const val REF = "id,resourceKey"; private const val JSON = "application/json; charset=UTF-8"; private const val BYTES = "application/octet-stream"
         private const val FOLDER = "application/vnd.google-apps.folder"
         private const val MAX_ANSWER = 8L * 1024 * 1024; private const val MAX_PAGES = 10; private const val PAGE = 1000
+        /** Ours are shorter; nobody else's matter. */
+        private const val MAX_NAME = 60
         /** The most files one look at a folder can return. */
         const val MAX_LISTED = MAX_PAGES * PAGE
         private val PAUSES = longArrayOf(700, 2500)

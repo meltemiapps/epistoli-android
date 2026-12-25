@@ -96,7 +96,7 @@ class StorageTest {
         val file = File(context.cacheDir, "db-${UUID.randomUUID()}/x.sqlite"); val key = ByteArray(32) { 7 }
         SealedDatabase.open(file, key).use { db ->
             db.execute("INSERT INTO conversation (id, owner, title, pgp, lamport, createdAt, lastActivity) VALUES ('c','x:y','kept',1,0,0,0)")
-            for (t in db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'drive%'") { it.text("name") }.also { assertEquals(5, it.size) }) db.execute("DROP TABLE $t")
+            for (t in db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'drive%' OR name = 'formerAddress')") { it.text("name") }.also { assertEquals(6, it.size) }) db.execute("DROP TABLE $t")
             db.execute("PRAGMA user_version = 1")
         }
         SealedDatabase.open(file, key).use { db ->
@@ -130,21 +130,22 @@ class StorageTest {
         } }
     }
 
-    /** As shipped: nothing is delivered, so nothing may lie around outside the database either, PGP on or off. */
-    @Test fun undeliveredMessagesAreOnlyInTheDatabase() {
-        val o = Environment.Options("test-${UUID.randomUUID()}"); val env = Environment.open(context, o)
-        try { Phone("Nikos").use { nikos ->
-            val me = env.identities.create("Eleni"); val m = Messenger(me, env.contacts, env.conversations, env.transport(me))
-            val chat = m.directConversation(env.contacts.offer(ContactCodec.read(nikos.code(), KeySource.SCANNED_IN_PERSON), me).first).id
+    /** As shipped, over Drive: messages, sent and received, are only in the database, PGP on or off. What waits in Drive isn't on the phone. */
+    @Test fun messagesAreOnlyInTheDatabase() {
+        val root = sharedFolder(); val server = driveServer(root); val a = Phone("Eleni", root, server); val b = Phone("Nikos", root, server)
+        try {
+            befriend(a, b); val chat = a.chat(b)
             for (pgp in listOf(true, false)) {
-                m.setPgp(pgp, chat); m.send("plain words 7391", chat)
-                m.send(OutgoingAttachment("attached words 7391 ".repeat(5000).toByteArray(), "note7391.txt", "text/plain", AttachmentSource.FILES), chat)
+                a.messenger.setPgp(pgp, chat); a.messenger.send("plain words 7391", chat)
+                a.messenger.send(OutgoingAttachment("attached words 7391 ".repeat(5000).toByteArray(), "note7391.txt", "text/plain", AttachmentSource.FILES), chat)
             }
-            assertEquals(6, env.conversations.messages(chat).size); assertEquals(ReceiveReport(), m.receive())
-            val files = File(context.noBackupFilesDir, o.name).walkTopDown().filter { it.isFile }.toList()
-            assertEquals(emptyList<String>(), files.map { it.name }.filterNot { it.startsWith("store.sqlite") || it in listOf("database-key.wrapped", "identity.wrapped") })
-            for (f in context.dataDir.walkTopDown().filter { it.isFile && "/code_cache/" !in it.path }) assertFalse(f.path, f.readBytes().contains("words 7391") || f.readBytes().contains("note7391"))
-        } } finally { env.erase() }
+            assertEquals(6, a.messages(chat).size); assertEquals(6, b.messenger.receive().received)
+            for (p in listOf(a, b)) {
+                val files = File(context.noBackupFilesDir, p.options.name).walkTopDown().filter { it.isFile }.toList()
+                assertEquals(emptyList<String>(), files.map { it.name }.filterNot { it.startsWith("store.sqlite") || it in listOf("database-key.wrapped", "identity.wrapped") })
+            }
+            for (f in context.dataDir.walkTopDown().filter { it.isFile && "/code_cache/" !in it.path && !it.path.startsWith(root.path) }) assertFalse(f.path, f.readBytes().contains("words 7391") || f.readBytes().contains("note7391"))
+        } finally { a.close(); b.close(); server.close(); root.deleteRecursively() }
     }
 
     /** Stopped between replacing the key and the contacts: the next start finishes, so they always belong together. */

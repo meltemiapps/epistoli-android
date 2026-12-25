@@ -3,12 +3,18 @@ package com.meltemiapps.epistoli.messaging
 import com.meltemiapps.epistoli.core.*
 import java.util.UUID
 
-/** Something waiting to be processed: an envelope, or an invitation to join a conversation. */
-class InboxItem(val id: UUID, val kind: Kind, val data: ByteArray,
+/** Something waiting to be processed: an envelope, or an invitation to join a conversation. Its bytes are fetched only when it's its turn. */
+class InboxItem(val id: UUID, val kind: Kind,
+    /** What the transport says. It may be wrong. */
+    val size: Long,
     /** Where it came from, opaque to the messenger. Blobs a message names are fetched from the same place. */
     val route: String? = null,
     /** Whose place that is, when the transport knows. Only a hint to save work: what counts is the signature. */
-    val from: TransportAddress? = null) {
+    val from: TransportAddress? = null,
+    private val fetch: () -> ByteArray?) {
+    constructor(id: UUID, kind: Kind, data: ByteArray) : this(id, kind, data.size.toLong(), fetch = { data })
+    /** Null if it's gone. Throws [WireException] if it can never be read, and IOException if it can't be now. */
+    fun read(): ByteArray? = fetch()
     enum class Kind { ENVELOPE, INVITATION }
 }
 
@@ -25,9 +31,9 @@ interface Transport {
     /** Delivers one envelope (already encrypted to all of [recipients]). */
     fun deliver(envelope: ByteArray, id: UUID, conversation: ConversationId, recipients: List<TransportAddress>)
     fun putBlob(data: ByteArray, id: UUID, conversation: ConversationId)
-    /** Null if the blob hasn't arrived (yet). */
+    /** Null if the blob hasn't arrived (yet). Throws as [InboxItem.read] does. */
     fun blob(id: UUID, route: String?): ByteArray?
-    /** Fetches anything new and returns everything waiting, oldest first. */
+    /** Looks for anything new and returns everything waiting, oldest first. */
     fun inbox(): List<InboxItem>
     /** Done with an item: processed, or a duplicate. */
     fun remove(item: InboxItem)

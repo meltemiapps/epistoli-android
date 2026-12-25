@@ -23,7 +23,7 @@ class DriveTransportTest {
             transport.prepare(chat, listOf(to.address), emptyMap()) { _, i -> i.encoded() }
             transport.deliver(data.toByteArray(), id, chat, listOf(to.address)); return id
         }
-        fun joinAll() = transport.inbox().filter { it.kind == InboxItem.Kind.INVITATION }.onEach { transport.join(Invitation.decode(it.data)); transport.remove(it) }.size
+        fun joinAll() = transport.inbox().filter { it.kind == InboxItem.Kind.INVITATION }.onEach { transport.join(Invitation.decode(it.read()!!)); transport.remove(it) }.size
         fun ids() = transport.inbox().map { it.id }
     }
     private val a = Side("a"); private val b = Side("b")
@@ -57,17 +57,46 @@ class DriveTransportTest {
     @Test fun rejectedAndWaiting() {
         val id = a.send(b); b.joinAll()
         val item = b.transport.inbox().single(); val before = drive.downloads
-        b.transport.inbox(); assertEquals("a waiting item isn't fetched again", before, drive.downloads)
+        assertEquals("nothing is fetched before its turn", before, drive.downloads); item.read()
+        b.transport.inbox().single().read(); assertEquals("a waiting item isn't fetched again", before + 1, drive.downloads)
         b.transport.reject(item); b.restart(); assertEquals(emptyList<UUID>(), b.ids())
         b.transport.retryRejected(); assertEquals(listOf(id), b.ids())
     }
 
     @Test fun refusesTooLargeWithoutFetching() {
         a.send(b); b.joinAll()
-        val before = drive.downloads
         a.send(b, data = "x".repeat(Envelope.MAX_BYTES + 5))
-        assertEquals(Envelope.MAX_BYTES + 1, b.transport.inbox().last().data.size)
-        assertEquals(before + 1, drive.downloads)
+        val item = b.transport.inbox().last(); assertTrue("the messenger refuses it by its size", item.size > Envelope.MAX_BYTES)
+        assertThrows(WireException::class.java) { item.read() }
+    }
+
+    /** Google won't give out files it takes for harmful, ever: that one is refused, and doesn't look like a lost connection. */
+    @Test fun aFileGoogleWontGiveOutIsRefused() {
+        a.send(b); b.joinAll(); drive.refused += drive.items.entries.first { it.value.name.endsWith(".json") }.key
+        assertThrows(WireException::class.java) { b.transport.inbox().single().read() }
+    }
+
+    /** The answer to an upload got lost, but the file is there: it's sent, not failed, and there is one of it. */
+    @Test fun aLostAnswerIsNotAFailure() {
+        a.send(b); drive.lostAnswers = 1; val id = a.send(b)
+        assertEquals(1, drive.items.values.count { it.name == "$id.json" })
+        val chat = ConversationId.direct(a.address, b.address)!!; drive.broken += "x"
+        assertTrue(a.account.has(a.state.own.getValue(chat), "$id.json"))
+    }
+
+    /** Someone who knows another person's folder can't claim it, and links to doors or to our own folders are refused. */
+    @Test fun aFolderStaysItsOwnersWhoeverElseNamesIt() {
+        val c = Side("c"); b.peers += c.address; val id = a.send(b); b.joinAll(); b.send(a)
+        val chat = ConversationId.direct(b.address, c.address)!!; val folder = a.state.own.values.single()
+        b.transport.join(Invitation(c.address, chat, "gdrive:$folder")); b.peers -= c.address
+        assertEquals("the owner's messages still come", listOf(id), b.ids())
+        for (link in listOf(DriveRef.of(a.address)!!, DriveRef.of(b.address)!!, b.state.own.values.single())) assertThrows(WireException::class.java) { b.transport.join(Invitation(c.address, chat, "gdrive:$link")) }
+    }
+
+    /** Files in a folder that is in the bin can't be read by anyone, and Drive takes them without a word. */
+    @Test fun aChatFolderInTheBinIsTakenOutBeforeWriting() {
+        a.send(b); b.joinAll(); val folder = drive.items.getValue(a.state.own.values.single().id); folder.trashed = true
+        drive.clock += 10 * 60; val id = a.send(b); assertFalse(folder.trashed); assertTrue(id in b.ids())
     }
 
     /** Clearing up our own old files must never stop anyone's messages, and a folder that was deleted is made again. */

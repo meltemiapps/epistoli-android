@@ -34,6 +34,11 @@ class FakeDriveServer(private val folder: File, private val app: AppId) : Closea
     /** The next requests that change something are answered 403 "slow down". */
     @Volatile var slowDowns = 0
     @Volatile var offline = false
+    /** Files Google won't give out (403), by ID. */
+    val refused: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** The next uploads are stored, but the connection breaks before the answer. */
+    @Volatile var lostAnswers = 0
+    @Volatile var created: Double? = null
     @Volatile var pageLimit = 1000
     /** Added to the clock, to make things old. */
     @Volatile var ahead = 0.0
@@ -79,6 +84,7 @@ class FakeDriveServer(private val folder: File, private val app: AppId) : Closea
             val answer = try { answer(method, target, headers, body) } catch (p: Problem) {
                 json(buildJsonObject { putJsonObject("error") { put("code", p.status); putJsonArray("errors") { addJsonObject { put("reason", p.reason) } } } }, p.status)
             }
+            if (lostAnswers > 0 && target.startsWith("/upload")) { lostAnswers--; answer.body.close(); return }
             output.write("HTTP/1.1 ${answer.status} X\r\nContent-Type: application/json\r\nContent-Length: ${answer.length}\r\n\r\n".toByteArray())
             answer.body.use { it.copyTo(output) }; output.flush()
         }
@@ -118,13 +124,13 @@ class FakeDriveServer(private val folder: File, private val app: AppId) : Closea
             parts == listOf("about") -> json(buildJsonObject { putJsonObject("user") { put("permissionId", sha256Hex(account!!.toByteArray()).take(20)); put("emailAddress", account) } })
             method == "GET" && parts == listOf("files") -> {
                 val q = query.getValue("q"); if ("trashed = false" !in q) throw Problem(400, "invalid")
-                val found = Regex("'([^']+)' in parents.*").matchEntire(q)?.let { m -> val f = find(m.groupValues[1]); if (!f.isFolder) throw Problem(404, "notFound"); items.values.filter { it.parent == f.id } }
+                val found = Regex("'([^']+)' in parents(?: and name = '([^']+)')? and trashed = false").matchEntire(q)?.let { m -> val f = find(m.groupValues[1]); if (!f.isFolder) throw Problem(404, "notFound"); items.values.filter { it.parent == f.id && (m.groupValues[2].isEmpty() || it.name == m.groupValues[2]) } }
                     ?: Regex("'me' in owners .*createdTime < '([^']+)'").matchEntire(q)?.let { m -> val t = Instant.parse(m.groupValues[1] + "Z").epochSecond; of(account!!).filter { !it.isFolder && it.created < t } } ?: throw Problem(400, "invalid")
                 val sorted = found.filter { !it.trashed }.sortedWith(compareByDescending<Item> { it.created }.thenBy { it.id })
                 val at = query["pageToken"]?.toInt() ?: 0; val size = minOf(query.getValue("pageSize").toInt(), pageLimit)
                 json(buildJsonObject { if (at + size < sorted.size) put("nextPageToken", "${at + size}"); put("files", JsonArray(sorted.drop(at).take(size).map(::describe))) })
             }
-            method == "GET" && query["alt"] == "media" -> find(parts[1]).let { Answer(200, it.size, File(folder, it.id).inputStream()) }
+            method == "GET" && query["alt"] == "media" -> find(parts[1]).let { if (it.id in refused) throw Problem(403, "cannotDownloadAbusiveFile"); Answer(200, it.size, File(folder, it.id).inputStream()) }
             method == "GET" -> json(describe(find(parts[1])))
             method == "POST" && parts.size == 3 && parts[2] == "permissions" -> {
                 if (account in noSharing) throw Problem(400, "invalidSharingRequest")
@@ -141,7 +147,7 @@ class FakeDriveServer(private val folder: File, private val app: AppId) : Closea
                 val o = Json.parseToJsonElement(if (upload) String(body, metaAt, dataAt - metaAt).substringBefore("\r\n--") else String(body)).jsonObject
                 val parent = (o["parents"] as? JsonArray)?.single()?.jsonPrimitive?.content?.also { find(it) }
                 val end = body.size - (if (upload) headers.getValue("content-type").substringAfter("boundary=").length + 8 else 0)
-                val item = Item("f" + UUID.randomUUID().toString().replace("-", ""), account!!, o.getValue("name").jsonPrimitive.content, parent, if (upload) (end - dataAt).toLong() else -1, nowSeconds() + ahead)
+                val item = Item("f" + UUID.randomUUID().toString().replace("-", ""), account!!, o.getValue("name").jsonPrimitive.content, parent, if (upload) (end - dataAt).toLong() else -1, created ?: (nowSeconds() + ahead))
                 if (upload) File(folder, item.id).outputStream().use { it.write(body, dataAt, end - dataAt) }
                 items[item.id] = item; json(describe(item))
             }

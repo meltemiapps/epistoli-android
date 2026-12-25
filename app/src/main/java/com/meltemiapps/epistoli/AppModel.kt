@@ -61,7 +61,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
     /** Texts that couldn't be sent, to be put back in the message field. */
     var unsent by mutableStateOf<Map<ConversationId, String>>(emptyMap()); private set
     /** What stops messages from going out until the person does something. */
-    enum class DriveTrouble { CONNECT_AGAIN, DOOR_GONE }
+    enum class DriveTrouble { CONNECT_AGAIN, DOOR_GONE, NOT_SET_UP }
     var driveTrouble by mutableStateOf<DriveTrouble?>(null); private set
     /** The connected Google account's address, shown only to its owner. */
     var driveAccount by mutableStateOf<String?>(null); private set
@@ -77,6 +77,10 @@ class AppModel(private val context: Context, private var options: Environment.Op
     private var messenger: Messenger? = null
     /** One change to the identity or stores at a time: opening, restoring, erasing, receiving. */
     private val lock = Mutex()
+    /** Messages go out one at a time, and never while an address changes. Always taken after [lock]. */
+    private val outgoing = Mutex()
+    /** A new key may make set-aside messages readable. Done at the start of a look, so one that is running can't undo it. */
+    @Volatile private var retryRejected = false
     private val prefs by lazy { context.getSharedPreferences("app.${options.name}", Context.MODE_PRIVATE) }
 
     /** Lives as long as the app: a change that has started finishes, even if the screen that asked for it is gone. */
@@ -139,6 +143,7 @@ class AppModel(private val context: Context, private var options: Environment.Op
     /** Whether [e] is something the person has to put right in their Google account. */
     private fun notice(e: Exception) {
         if (e is TransportException.AccountUnavailable) driveTrouble = DriveTrouble.CONNECT_AGAIN else if (e is TransportException.DoorGone) driveTrouble = DriveTrouble.DOOR_GONE
+        else if (e is DriveProblem && e.kind == DriveProblem.Kind.NOT_SET_UP) driveTrouble = DriveTrouble.NOT_SET_UP
     }
 
     /** To the chats, or first to connecting Google Drive. */
@@ -181,8 +186,17 @@ class AppModel(private val context: Context, private var options: Environment.Op
     suspend fun connectDrive(token: String, newCode: Boolean) = alone {
         val e = env ?: return@alone
         val id = identity ?: return@alone
-        val moved = io { e.connect(token, id, newCode) != id.address }
-        if (moved) { messenger = null; use(io { e.settled(); e.identities.load() }) }
+        val moved = outgoing.withLock {
+            // What was sent to the old address so far: easier to fetch now than to make sense of later.
+            if (newCode) messenger?.let { m -> try { io { m.receive() } } catch (_: java.io.IOException) { } catch (_: TransportException) { } }
+            val moved = try { io { e.connect(token, id, newCode) != id.address } } catch (failure: Exception) {
+                // Stopped between the chats and the key: opening again finishes it.
+                if (io { e.drive.state.moving != null }) { io { e.close() }; env = null; reopen() }
+                throw failure
+            }
+            if (moved) { messenger = null; use(io { e.identities.load() }) }
+            moved
+        }
         driveTrouble = null
         becomeReady()
         contactsChanged(prompt = moved && backupStatus != KeyBackupLedger.Status.None)
@@ -212,13 +226,10 @@ class AppModel(private val context: Context, private var options: Environment.Op
     /** Saves [offer]. A new contact gets [name] (the person may change the suggested one). */
     suspend fun accept(offer: OfferedKey, name: String): Contact = lasting {
         val e = env!!
-        val (contact, outcome) = io {
-            val r = e.accept(offer, identity!!)
-            if (r.second == KeyOfferOutcome.Added && name.trimmed() != r.first.displayName) e.contacts.rename(r.first.id, name)
-            // A new or changed key may make set-aside messages readable.
-            messenger?.retryRejected()
-            r
-        }
+        suspend fun save() = io { e.accept(offer, identity!!).also { r -> if (r.second == KeyOfferOutcome.Added && name.trimmed() != r.first.displayName) e.contacts.rename(r.first.id, name) } }
+        // A new address changes the chats, so nothing may be coming in or going out.
+        val (contact, outcome) = if (preview(offer).second is KeyOfferOutcome.Moved) lock.withLock { outgoing.withLock { save() } } else save()
+        retryRejected = true
         contactsChanged(prompt = outcome != KeyOfferOutcome.Unchanged)
         if (outcome is KeyOfferOutcome.Moved) reloadConversations()
         lookNow()
@@ -281,7 +292,8 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     suspend fun receiveNow() = alone {
         val m = messenger ?: return@alone
-        val report = try { io { m.receive() } } catch (_: java.io.IOException) { return@alone } catch (e: TransportException) { notice(e); return@alone }
+        val report = try { io { if (retryRejected) { retryRejected = false; m.retryRejected() }; m.receive() } } catch (e: java.io.IOException) { notice(e); return@alone } catch (e: TransportException) { notice(e); return@alone }
+        if (driveTrouble == DriveTrouble.NOT_SET_UP) driveTrouble = null
         if (report.received > 0 || report.joined > 0) {
             contacts = io { env?.contacts?.all() }.orEmpty()   // a group can introduce new members
             reloadConversations()
@@ -332,13 +344,14 @@ class AppModel(private val context: Context, private var options: Environment.Op
 
     /** True if it was sent. */
     private suspend fun perform(id: ConversationId, text: String? = null, action: (Messenger) -> ChatMessage): Boolean = lasting {
-        val m = messenger
         sending = sending + (id to (sending[id] ?: 0) + 1)
-        sendError = if (m == null) "Couldn't send: messaging hasn't started yet. Try again in a moment."
-            else try { io { action(m) }; null } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; notice(e); describe(e) }
+        outgoing.lock()
+        val m = messenger
+        sendError = try { if (m == null) "Couldn't send: messaging hasn't started yet. Try again in a moment."
+            else try { io { action(m) }; null } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; notice(e); describe(e) } } finally { outgoing.unlock() }
         val sent = sendError == null
         sending = ((sending[id] ?: 1) - 1).let { left -> if (left > 0) sending + (id to left) else sending - id }
-        if (!sent && text != null) unsent = unsent + (id to text)
+        if (!sent && text != null) unsent = unsent + (id to listOfNotNull(unsent[id], text).joinToString("\n"))
         reloadConversations()
         lookNow()
         sent

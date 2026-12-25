@@ -13,6 +13,10 @@ class FakeDrive {
     var clock = 1_000_000.0
     val broken = mutableSetOf<String>()
     var downloads = 0
+    /** Google answers 403 for these. */
+    val refused = mutableSetOf<String>()
+    /** The next uploads are stored, but the answer gets lost. */
+    var lostAnswers = 0
     private var next = 0
 
     fun account(owner: String) = object : DriveFiles {
@@ -32,11 +36,12 @@ class FakeDrive {
         override fun shareByLink(folder: DriveRef): DriveRef { val i = mine(folder); i.shared = true; i.key = "key${folder.id.filter { it.isDigit() }}"; return folder.copy(key = i.key) }
         override fun status(folder: DriveRef) = items[folder.id]?.takeIf { it.owner == owner }?.let { if (it.trashed) FolderStatus.TRASHED else FolderStatus.OWN } ?: FolderStatus.MISSING
         override fun untrash(folder: DriveRef) { mine(folder).trashed = false }
-        override fun upload(folder: DriveRef, name: String, data: ByteArray) { mine(folder); clock += 1; add(Item(owner, name, folder.id, data, clock)) }
+        override fun upload(folder: DriveRef, name: String, data: ByteArray) { mine(folder); clock += 1; add(Item(owner, name, folder.id, data, clock)); if (lostAnswers > 0) { lostAnswers--; throw IOException("no answer") } }
+        override fun has(folder: DriveRef, name: String) = items.values.any { it.owner == owner && it.parent == folder.id && it.name == name }
         override fun ownBefore(before: Double) = items.filter { it.value.owner == owner && it.value.data != null && it.value.created < before }.map { (id, i) -> describe(id, i) }
         override fun delete(file: DriveRef) { mine(file); items -= file.id }
         override fun list(folder: DriveRef): List<DriveFile> { readable(folder); return items.filter { it.value.parent == folder.id }.map { (id, i) -> describe(id, i) } }
-        override fun download(file: DriveRef, limit: Long): ByteArray? { downloads++; return readable(file).data!!.also { if (it.size > limit) throw IOException("too large") } }
+        override fun download(file: DriveRef, limit: Long): ByteArray? { downloads++; if (file.id in refused) throw DriveHttp.HttpException(403, "cannotDownloadAbusiveFile"); return readable(file).data!!.also { if (it.size > limit) throw DriveHttp.BadAnswerException("too large") } }
     }
 }
 
@@ -45,7 +50,7 @@ class MemoryDriveState : DriveState {
     override var account: DriveAccount? = null
     override var tidied = 0.0
     val own = linkedMapOf<ConversationId, DriveRef>(); val invited = mutableSetOf<Pair<ConversationId, TransportAddress>>()
-    val joined = linkedMapOf<DriveRef, TransportAddress>(); val done = mutableMapOf<Pair<String, UUID>, Boolean>()
+    val joined = linkedMapOf<Pair<DriveRef, TransportAddress>, ConversationId>(); val done = mutableMapOf<Pair<String, UUID>, Boolean>()
     override fun ownFolder(conversation: ConversationId) = own[conversation]
     override fun ownFolders() = own.toList()
     override fun setOwnFolder(conversation: ConversationId, folder: DriveRef) { own[conversation] = folder }
@@ -53,8 +58,8 @@ class MemoryDriveState : DriveState {
     override fun isInvited(conversation: ConversationId, person: TransportAddress) = conversation to person in invited
     override fun setInvited(conversation: ConversationId, person: TransportAddress) { invited += conversation to person }
     override fun forgetOwn() { own.clear(); invited.clear() }
-    override fun joined() = joined.toList()
-    override fun join(folder: DriveRef, owner: TransportAddress) { joined[folder] = owner }
+    override fun joined() = joined.keys.toList()
+    override fun join(folder: DriveRef, owner: TransportAddress, conversation: ConversationId) { joined[folder to owner] = conversation }
     override fun done(folder: String) = done.keys.filter { it.first == folder }.mapTo(mutableSetOf()) { it.second }
     override fun setDone(folder: String, id: UUID, rejected: Boolean) { done[folder to id] = rejected }
     override fun keepOnly(folder: String, listed: Set<UUID>) { done.keys.removeAll { it.first == folder && it.second !in listed } }

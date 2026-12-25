@@ -58,7 +58,7 @@ class Environment private constructor(
     }
 
     fun transport(identity: Identity): Transport = options.other?.transport?.invoke(identity)
-        ?: DriveTransport(drive.files, identity.address, drive.state, { contacts.all().map { it.address } })
+        ?: DriveTransport(drive.files, identity.address, drive.state, { contacts.all().map { it.address } + contacts.formerAddresses().filterValues { it != null }.keys })
 
     /** No Drive yet, or none that this identity's code points to: after restoring on a new phone, or coming from version 1.0.0 (1). */
     fun needsDrive(identity: Identity): Boolean = options.other == null && (DriveRef.of(identity.address) == null || drive.state.account == null)
@@ -85,19 +85,26 @@ class Environment private constructor(
             drive.use(account)
             return identity.address
         }
-        val spare = state.spareDoor(account)?.takeIf { files.status(it) == FolderStatus.OWN }
+        val spare = state.spareDoor(account)?.takeIf { it != door && files.status(it) == FolderStatus.OWN }
         val address = spare?.address ?: DriveTransport.createDoor(files).also { state.setSpareDoor(account, DriveRef.of(it)) }
-        if (identity != null) move(identity, address)
-        drive.use(account)
+        if (identity != null) move(identity, address, account) else drive.use(account)
         return address
     }
 
-    /** The identity uses the door now. */
-    fun settled() { drive.state.account?.let { drive.state.setSpareDoor(it, null) } }
+    /** The door made for a new identity is in use once there is one. */
+    fun settled() {
+        val account = drive.state.account ?: return
+        val spare = drive.state.spareDoor(account) ?: return
+        if (identities.load()?.address == spare.address) drive.state.setSpareDoor(account, null)
+    }
 
-    /** The address is in the chats and in the identity, two places, so it's written down until both have it. */
-    private fun move(identity: Identity, address: TransportAddress) {
-        database.write { conversations.replaceAddress(identity.address, address); drive.state.forgetOwn(); drive.state.moving = address }
+    /** The address is in the chats and in the identity, two places, so it's written down until both have it. Everything else changes with the chats. */
+    private fun move(identity: Identity, address: TransportAddress, account: DriveAccount) {
+        database.write {
+            conversations.replaceAddress(identity.address, address); contacts.addFormer(identity.address, address, null)
+            drive.state.forgetOwn(); drive.state.account = account; drive.state.setSpareDoor(account, null); drive.state.moving = address
+        }
+        drive.forgetToken()
         finishMoving()
     }
 
@@ -109,7 +116,7 @@ class Environment private constructor(
 
     /** Saves a key the person was given directly. A known contact with a new address keeps their chats. */
     fun accept(offer: OfferedKey, me: Identity) = database.write {
-        contacts.offer(offer, me, direct = true).also { (contact, outcome) -> if (outcome is KeyOfferOutcome.Moved) conversations.replaceAddress(outcome.from, contact.address) }
+        contacts.offer(offer, me, direct = true).also { (contact, outcome) -> if (outcome is KeyOfferOutcome.Moved) { conversations.replaceAddress(outcome.from, contact.address); contacts.addFormer(outcome.from, contact.address, contact.id) } }
     }
 
     /**
@@ -129,7 +136,7 @@ class Environment private constructor(
 
     private fun apply(contents: KeyBackupContents): Identity {
         // What this phone knows about Drive belongs to the address. Another key can also open what this one couldn't.
-        if (identities.load()?.address != contents.address) drive.state.clear() else drive.state.retryRejected()
+        if (identities.load()?.address != contents.address) { drive.state.clear(); contacts.forgetOwnFormer() } else drive.state.retryRejected()
         return KeyBackup.restore(contents, identities, contacts).also { secrets.delete(RESTORING) }
     }
 
@@ -162,7 +169,7 @@ class Environment private constructor(
             val wrapper = KeystoreKeyWrapper(context, alias(options))
             val database = SealedDatabase.open(File(folder, "store.sqlite"), DatabaseKeyProvider(secrets, wrapper).key())
             val environment = Environment(context, options, wrapper, secrets, database, InstallMarker(context, File(folder, "install-marker")))
-            try { environment.finishRestoring(); environment.finishMoving() } catch (e: Exception) { database.close(); throw e }
+            try { environment.finishRestoring(); environment.finishMoving(); environment.settled() } catch (e: Exception) { database.close(); throw e }
             return environment
         }
 

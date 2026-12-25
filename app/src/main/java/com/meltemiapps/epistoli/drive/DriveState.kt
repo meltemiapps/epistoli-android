@@ -28,7 +28,8 @@ interface DriveState {
 
     /** Contacts' folders we were invited to, and whose each is. */
     fun joined(): List<Pair<DriveRef, TransportAddress>>
-    fun join(folder: DriveRef, owner: TransportAddress)
+    /** Only the newest few are kept for each owner: every one costs a request at each look. */
+    fun join(folder: DriveRef, owner: TransportAddress, conversation: ConversationId)
 
     /** Items in someone's folder that are dealt with, or set aside. */
     fun done(folder: String): Set<UUID>
@@ -68,12 +69,18 @@ class StoredDriveState(private val db: SealedDatabase) : DriveState {
     override fun forgetOwn() = db.write { execute("DELETE FROM driveOwn"); execute("DELETE FROM driveInvited") }
 
     override fun joined() = db.query("SELECT * FROM driveJoined ORDER BY rowid") { DriveRef.of(it.text("folder")) to TransportAddress.of(it.text("owner")) }.mapNotNull { (f, o) -> if (f == null || o == null) null else f to o }
-    override fun join(folder: DriveRef, owner: TransportAddress) = db.execute("INSERT OR REPLACE INTO driveJoined (folder, owner) VALUES (?, ?)", folder.toString(), owner.raw)
+    override fun join(folder: DriveRef, owner: TransportAddress, conversation: ConversationId) = db.write {
+        execute("INSERT OR REPLACE INTO driveJoined (folder, owner, conversation) VALUES (?, ?, ?)", folder.toString(), owner.raw, conversation.raw)
+        execute("DELETE FROM driveJoined WHERE owner = ?1 AND conversation = ?2 AND rowid NOT IN (SELECT rowid FROM driveJoined WHERE owner = ?1 AND conversation = ?2 ORDER BY rowid DESC LIMIT $FOLDERS_PER_CHAT)", owner.raw, conversation.raw)
+        execute("DELETE FROM driveJoined WHERE owner = ?1 AND rowid NOT IN (SELECT rowid FROM driveJoined WHERE owner = ?1 ORDER BY rowid DESC LIMIT $FOLDERS_PER_OWNER)", owner.raw)
+    }
 
     override fun done(folder: String) = db.query("SELECT id FROM driveDone WHERE folder = ?", folder) { parseUuid(it.text("id")) }.filterNotNullTo(mutableSetOf())
     override fun setDone(folder: String, id: UUID, rejected: Boolean) = db.execute("INSERT OR REPLACE INTO driveDone (folder, id, rejected) VALUES (?, ?, ?)", folder, id.upper, rejected)
     override fun keepOnly(folder: String, listed: Set<UUID>) { val gone = done(folder) - listed; if (gone.isNotEmpty()) db.write { gone.forEach { execute("DELETE FROM driveDone WHERE folder = ? AND id = ?", folder, it.upper) } } }
     override fun retryRejected() = db.execute("DELETE FROM driveDone WHERE rejected = 1")
+
+    companion object { const val FOLDERS_PER_CHAT = 3; const val FOLDERS_PER_OWNER = 60 }
 
     /** Another person's key is on this phone now. */
     fun clear() = db.write { for (t in listOf("driveValue", "driveOwn", "driveInvited", "driveJoined", "driveDone")) execute("DELETE FROM $t") }

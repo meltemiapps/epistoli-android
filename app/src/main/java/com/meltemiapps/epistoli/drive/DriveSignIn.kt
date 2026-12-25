@@ -107,4 +107,5 @@ class DriveConnection(val state: StoredDriveState, private val signIn: DriveSign
     /** Drive as whoever [token] belongs to, before this phone settles on that account. */
     fun trying(token: String): DriveFiles = DriveHttp(object : DriveTokens { override fun token() = token; override fun refused(token: String) = signIn.refused(token) }, apiKey, app, base)
     @Synchronized fun use(account: DriveAccount) { current = null; state.account = account }
+    @Synchronized fun forgetToken() { current = null }
 }

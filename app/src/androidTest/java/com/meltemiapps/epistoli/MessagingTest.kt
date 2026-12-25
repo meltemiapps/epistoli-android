@@ -234,7 +234,7 @@ class DriveMessagingTest {
     }
     private fun photo(size: Int = 300_000) = OutgoingAttachment(ByteArray(size) { (it * 7).toByte() }, "photo.jpg", "image/jpeg", AttachmentSource.PHOTOS)
     private fun Phone.restart() { env.close(); env = Environment.open(context, options); use(env.identities.load()!!) }
-    private fun Phone.move(server: FakeDriveServer, account: String) { env.connect(server.token(account), me, newCode = true); use(env.identities.load()!!); env.settled() }
+    private fun Phone.move(server: FakeDriveServer, account: String) { env.connect(server.token(account), me, newCode = true); use(env.identities.load()!!) }
 
     @Test fun messagesPhotosAndGroups() = phones("Eleni", "Alex", "Sofia") { server, (a, b, c) ->
         a.messenger.send("Καλημέρα", a.chat(b))
@@ -317,6 +317,70 @@ class DriveMessagingTest {
         c.messenger.send("Fine", group); a.messenger.receive(); assertEquals("Fine", a.texts(group).last())
     }
 
+    /** Written before the other person knew the new address, or before this phone had fetched it: neither is lost. */
+    @Test fun messagesAroundAMoveArrive() = phones("Eleni", "Alex", "Sofia") { server, (a, b, c) ->
+        val group = a.messenger.createGroup("Family", listOf(a.contact(b), a.contact(c))).id; a.messenger.send("All", group); a.messenger.send("One", a.chat(b)); b.messenger.receive(); c.messenger.receive()
+        a.messenger.send("Not fetched yet", a.chat(b)); a.messenger.send("Group, not fetched yet", group)
+        val before = b.chat(a); val oldContact = b.contact(a)
+        a.move(server, "new@example.com")
+        b.messenger.send("To the old address", before); b.messenger.send(photo(), before); c.messenger.send("Group to the old address", group)
+        assertEquals(3, a.messenger.receive().received); assertEquals(1, a.env.conversations.conversations().count { it.kind == ConversationKind.DIRECT && it.members == listOf(b.me.address) })
+        // Written at the same time, so either may stand first, but in the same order on both phones.
+        val order = a.texts(a.chat(b)); assertEquals(setOf("One", "Not fetched yet", "To the old address"), order.toSet())
+        // A new group that names the old address, too.
+        val other = b.messenger.createGroup("Trip", listOf(oldContact, b.contact(c))).id; b.messenger.send("Boat at 9", other); a.messenger.receive(); assertEquals(listOf("Boat at 9"), a.texts(other))
+        assertEquals(setOf(b.me.address, c.me.address), a.env.conversations.conversation(other)!!.members.toSet())
+        b.env.accept(ContactCodec.read(a.code(), KeySource.SCANNED_IN_PERSON), b.me); b.restart(); b.messenger.receive()
+        assertEquals(order, b.texts(b.chat(a))); assertEquals(a.texts(group), b.texts(group)); assertEquals(3, b.texts(group).size)
+        // And a second move, back and forth in one account.
+        val second = b.chat(a); a.move(server, "new@example.com"); b.messenger.send("Two addresses ago", second); assertEquals(1, a.messenger.receive().received)
+    }
+
+    /** Stopped at any point around a move, nothing is lost: not on the next start, and not when a new code is asked for again. */
+    @Test fun aMoveStoppedAnywhereLosesNothing() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("Before", a.chat(b)); val state = a.env.drive.state; val account = state.account!!
+        // The door in use is still noted down as unused.
+        state.setSpareDoor(account, DriveRef.of(a.me.address)); a.move(server, a.account); assertEquals(listOf("Before"), a.texts(a.chat(b)))
+        a.env.conversations.replaceAddress(a.me.address, a.me.address); assertEquals(listOf("Before"), a.texts(a.chat(b)))
+        a.env.drive.state.setSpareDoor(account, DriveRef.of(a.me.address)); a.restart(); assertNull(a.env.drive.state.spareDoor(account))
+        // Stopped after the chats moved: the account has moved with them.
+        val new = server.token("new@example.com"); a.env.connect(new, a.me, newCode = true); assertEquals("new@example.com", a.env.drive.state.account!!.email); a.restart()
+        assertEquals(a.me.address, a.env.connect(new, a.me, newCode = false)); (a.env.transport(a.me) as DriveTransport).check(); assertEquals(listOf("Before"), a.texts(a.chat(b)))
+    }
+
+    /** What one contact puts in their folder never holds up anybody else's messages. */
+    @Test fun oneBadFileDoesNotStopTheRest() = phones("Eleni", "Alex", "Sofia") { server, (a, b, c) ->
+        server.created = 1_000.0; a.messenger.send(photo(), a.chat(b)); server.created = null
+        server.refused += server.items.entries.first { it.value.name.endsWith(".blob") }.key
+        c.messenger.send("Hello", c.chat(b)); val r = b.messenger.receive(); assertEquals(1, r.received); assertEquals(1, r.rejected); assertEquals(listOf("Hello"), b.texts(b.chat(c)))
+        // Hundreds of files a little too large to be messages: refused by their size, one at a time.
+        val folder = a.env.drive.state.ownFolders().single().second; val big = ByteArray(Envelope.MAX_BYTES + 1); val drive = server.drive(a.account); repeat(40) { drive.upload(folder, "${UUID.randomUUID()}.json", big) }
+        c.messenger.send("Still here", c.chat(b)); val before = server.requests.count { it.account == null && it.path.startsWith("/drive/v3/files/") }; val again = b.messenger.receive(); assertEquals(1, again.received); assertEquals(40, again.rejected)
+        assertTrue("not fetched", server.requests.count { it.account == null && it.path.startsWith("/drive/v3/files/") } - before <= 1)
+    }
+
+    /** IDs are readable in a folder. Someone who takes another person's for a message of their own mustn't hide it. */
+    @Test fun aCopiedIdDoesNotHideAMessage() = phones("Eleni", "Alex", "Sofia") { server, (a, b, c) ->
+        val group = a.messenger.createGroup("Family", listOf(a.contact(b), a.contact(c))).id; val hers = a.messenger.send("From Eleni", group); c.messenger.receive(); c.messenger.send("First", group); b.messenger.receive()
+        val real = a.messenger.send("Real", group); val body = Payload(real.id, c.me.address, group, GroupInfo("Family", emptyList()), 50, nowSeconds(), MessageContent.Text("Copied")).encoded()
+        val sealed = Envelope(real.id, c.me.address, Envelope.Mode.PGP, com.meltemiapps.epistoli.crypto.SealedCrypto.encrypt(body, listOf(b.me.publicKey), c.me.privateKey)).encoded()
+        server.created = 1_000.0; server.drive(c.account).upload(c.env.drive.state.ownFolders().single().second, "${real.id}.json", sealed); server.created = null
+        assertEquals(2, b.messenger.receive().received); assertEquals(setOf("From Eleni", "First", "Copied", "Real"), b.texts(group).toSet()); assertTrue(b.messages(group).any { it.id == hers.id })
+        b.restart(); assertEquals(0, b.messenger.receive().received)
+    }
+
+    /** The connection broke after Drive had the message: it's there once, on both phones. */
+    @Test fun aLostAnswerMakesNoSecondMessage() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("One", a.chat(b)); server.lostAnswers = 1; a.messenger.send("Two", a.chat(b)); b.messenger.receive()
+        assertEquals(listOf("One", "Two"), a.texts(a.chat(b))); assertEquals(listOf("One", "Two"), b.texts(b.chat(a)))
+    }
+
+    /** An attachment whose folder disappears between the file and its message goes to the new folder with it. */
+    @Test fun anAttachmentFollowsItsMessage() = phones("Eleni", "Alex") { server, (a, b) ->
+        a.messenger.send("One", a.chat(b)); server.of(a.account).filter { it.name.startsWith("c-") }.forEach(server::deleteForGood)
+        a.messenger.send(photo(), a.chat(b)); assertEquals(1, b.messenger.receive().received)
+    }
+
     /** Version 1.0.0 (1) gave everyone an address that led nowhere. */
     @Test fun fromTheFirstVersion() = phones("Alex") { server, (b) ->
         Phone(null, b.root, server).use { a ->
@@ -329,7 +393,7 @@ class DriveMessagingTest {
     /** The app was stopped after the chats had the new address and before the key did. */
     @Test fun anInterruptedMoveIsFinished() = phones("Eleni", "Alex") { server, (a, b) ->
         a.messenger.send("Before", a.chat(b)); val door = DriveTransport.createDoor(server.drive("new@example.com")); val old = a.me.address
-        a.env.conversations.replaceAddress(old, door); a.env.drive.state.moving = door
+        a.env.conversations.replaceAddress(old, door); a.env.contacts.addFormer(old, door, null); a.env.drive.state.moving = door
         a.restart(); assertEquals(door, a.me.address); assertNull(a.env.drive.state.moving); assertEquals(listOf("Before"), a.texts(a.chat(b)))
     }
 

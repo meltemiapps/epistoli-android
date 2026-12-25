@@ -60,7 +60,8 @@ hits="$(git grep -l -E "$google" -- . ':!scripts/secret_scan.sh' || true; git lo
 if [[ -f drive.properties ]]; then
   while IFS='=' read -r name value; do
     [[ "$name" == DRIVE_API_KEY || "$name" == OAUTH_ANDROID_CLIENT_ID ]] && [[ ${#value} -ge 6 ]] || continue
-    if git grep -q -F -e "$value" || git log -p --format=%B "$RANGE" -- | grep -q -F -e "$value"; then report "the value of $name is in the repository"; fi
+    # grep -c, not -q: -q stops reading early, git then fails, and pipefail would hide the hit.
+    if git grep -q -F -e "$value" || [[ "$(git log -p --format=%B "$RANGE" -- | grep -c -F -e "$value" || true)" != 0 ]]; then report "the value of $name is in the repository"; fi
   done < drive.properties
 fi
 
