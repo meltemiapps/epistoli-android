@@ -54,6 +54,9 @@ class SoakTest {
             press(By.desc(Pattern.compile("Show roots|.*menu.*"))); press(By.text("Downloads"))
         }
         press(name)
+        // The picker ignores a tap while its list is still loading, and stays open: tap again, as a person would.
+        repeat(3) { if (!d.device.wait(Until.gone(By.pkg(PICKER)), 4000)) { missed++; press(name) } }
+        assertTrue("the picker didn't take the file", d.device.wait(Until.gone(By.pkg(PICKER)), 4000))
         assertTrue("the file wasn't sent", d.has("attachment.mine", 20_000))
     }
 
@@ -94,5 +97,5 @@ class SoakTest {
         }
     }
 
-    private companion object { const val FILE = "soak-file.ttf" }
+    private companion object { const val FILE = "soak-file.ttf"; const val PICKER = "com.google.android.documentsui" }
 }
