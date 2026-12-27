@@ -46,10 +46,10 @@ class FlowTest {
     private val phones = mutableListOf<Phone>()
     private lateinit var activity: ActivityScenario<MainActivity>
 
-    @Before fun launch() { Environment.erase(context, options); context.getSharedPreferences("app.uitest", 0).edit().clear().commit(); switch(options); open() }
+    @Before fun launch() { ClosedScreens.watch(app); assertEquals("closed screens still in memory", 0, ClosedScreens.left()); Environment.erase(context, options); context.getSharedPreferences("app.uitest", 0).edit().clear().commit(); switch(options); open() }
     private fun open() { activity = ActivityScenario.launch(MainActivity::class.java) }
     private fun switch(o: Environment.Options) = runBlocking { withContext(Dispatchers.Main) { app.router.clear(); app.model.offerBackup = false; app.model.switchTo(o) } }
-    @After fun close() { activity.close(); phones.forEach { it.close() }; server.close(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
+    @After fun close() { activity.close(); phones.forEach { it.close() }; server.close(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList().also { TestHooks.violations.clear() }) }
 
     // Helpers
 

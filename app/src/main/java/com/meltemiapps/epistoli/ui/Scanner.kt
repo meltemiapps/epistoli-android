@@ -58,7 +58,11 @@ fun Scanner(modifier: Modifier, onCode: (String) -> Unit) {
             val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
             provider.bindToLifecycle(owner, selector, preview, analysis)
             awaitCancellation()
-        } finally { provider.unbind(preview, analysis); analysis.clearAnalyzer(); executor.shutdown() }
+        } finally {
+            provider.unbind(preview, analysis); analysis.clearAnalyzer(); executor.shutdown()
+            // The camera library remembers the last preview until the camera is used again, and with it our closed screen.
+            preview.surfaceProvider = null
+        }
     }
     AndroidView({ view }, modifier)
 }
