@@ -9,7 +9,7 @@ set -euo pipefail
 cd "$EPI_ROOT"; adb="${ANDROID_HOME:-}/platform-tools/adb"; id=com.meltemiapps.epistoli
 run() { # tests that may be skipped (or -), test package, extra arguments
   local out="$EPI_CACHE/tmp/test-$2.log"; "$adb" shell am instrument -w -r "${@:3}" "$2/androidx.test.runner.AndroidJUnitRunner" > "$out"
-  grep -E '^(OK|FAILURES|Tests run)|shortMsg' "$out" || true; grep -q '^OK' "$out" || return 1
+  grep -E '^(OK|FAILURES|Tests run)|shortMsg' "$out" || true; grep -q '^OK' "$out" || { grep -a -A3 -E '^[0-9]+\) ' "$out" | cut -c1-400; return 1; }
   # A skipped test still says OK: only the ones named here may be.
   local skipped; skipped="$(awk -F= '/INSTRUMENTATION_STATUS: test=/{t=$2} /INSTRUMENTATION_STATUS_CODE: -[34]/{print t}' "$out" | tr -d '\r' | sort -u | grep -v -x -E "$1" || true)"
   [ -z "$skipped" ] || { echo "skipped, but shouldn't be: $skipped" >&2; return 1; }

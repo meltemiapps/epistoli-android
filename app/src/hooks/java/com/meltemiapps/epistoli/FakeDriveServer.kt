@@ -99,7 +99,7 @@ class FakeDriveServer(private val folder: File, private val app: AppId) : Closea
             tokens[authorization.removePrefix("Bearer ")]?.takeIf { it in granted } ?: throw Problem(401, "authError")
         } else {
             if (headers["x-goog-api-key"] != apiKey) throw Problem(403, "keyInvalid")
-            if (headers["x-android-package"] != app.name || headers["x-android-cert"] != app.certificate) throw Problem(403, "API_KEY_ANDROID_APP_BLOCKED")
+            if (headers["x-android-package"] != app.name || headers["x-android-cert"] != app.certificate) throw Problem(403, "ACCESS_DENIED")
             if (method != "GET") throw Problem(401, "required")
             null
         }

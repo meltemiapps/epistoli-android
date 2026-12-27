@@ -256,7 +256,10 @@ class DriveHttpTest {
         serve(400 to error("invalidSharingRequest"), 204 to "") { d, seen ->
             assertEquals(DriveProblem.Kind.SHARING_FORBIDDEN, assertThrows(DriveProblem::class.java) { d.shareByLink(folder) }.kind); assertTrue("the useless folder is taken away", seen[1].line.startsWith("DELETE"))
         }
-        serve(403 to """{"error":{"details":[{"reason":"API_KEY_ANDROID_APP_BLOCKED"}],"errors":[{"reason":"forbidden"}]}}""") { d, _ -> assertEquals(DriveProblem.Kind.NOT_SET_UP, assertThrows(DriveProblem::class.java) { d.list(folder) }.kind) }
+        // The first is Google's real answer to a wrong or missing certificate.
+        for (reason in listOf("ACCESS_DENIED", "API_KEY_ANDROID_APP_BLOCKED")) serve(403 to """{"error":{"details":[{"reason":"$reason"}],"errors":[{"reason":"forbidden"}]}}""") { d, _ ->
+            assertEquals(DriveProblem.Kind.NOT_SET_UP, assertThrows(DriveProblem::class.java) { d.list(folder) }.kind)
+        }
         for (e in DriveProblem.Kind.entries) assertTrue(AppModel.describeDrive(DriveProblem(e)).length > 20)
     }
 

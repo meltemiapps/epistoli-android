@@ -130,7 +130,7 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
                     e.reason == "storageQuotaExceeded" -> throw DriveProblem(DriveProblem.Kind.FULL)
                     e.reason == "domainPolicy" -> throw DriveProblem(DriveProblem.Kind.DRIVE_FORBIDDEN)
                     // The key or the project isn't set up for this app: nothing the person can do.
-                    e.reason in NOT_SET_UP -> throw DriveProblem(DriveProblem.Kind.NOT_SET_UP)
+                    e.reason in NOT_SET_UP || !own && e.reason == KEY_REFUSED -> throw DriveProblem(DriveProblem.Kind.NOT_SET_UP)
                     e.reason == "insufficientPermissions" -> throw TransportException.AccountUnavailable()
                     else -> throw e
                 }
@@ -182,6 +182,8 @@ class DriveHttp(private val tokens: DriveTokens, private val apiKey: String, pri
         const val MAX_LISTED = MAX_PAGES * PAGE
         private val PAUSES = longArrayOf(700, 2500)
         private val SLOW_DOWN = setOf("rateLimitExceeded", "userRateLimitExceeded", "sharingRateLimitExceeded", "RATE_LIMIT_EXCEEDED")
+        /** What Google says to a copy of the app whose certificate isn't on the key's list (seen on 27 December 2026). */
+        private const val KEY_REFUSED = "ACCESS_DENIED"
         private val NOT_SET_UP = setOf("accessNotConfigured", "SERVICE_DISABLED", "API_KEY_INVALID", "API_KEY_ANDROID_APP_BLOCKED", "API_KEY_SERVICE_BLOCKED", "keyInvalid", "dailyLimitExceeded")
     }
 }
