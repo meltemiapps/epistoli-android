@@ -64,11 +64,11 @@ class ScreensTextTest {
         for (t in listOf(1e300, -1e300, Double.NaN, Double.POSITIVE_INFINITY)) listTime(t, today)
     }
 
-    @Test fun privacyCopyPromisesOnlyWhatThisBuildDoes() {
-        assertFalse(Features.GOOGLE_DRIVE)
-        assertTrue(PrivacyCopy.text(false).contains("keeps messages on this phone"))
-        assertFalse(PrivacyCopy.text(false).contains("TLS"))
-        assertTrue(PrivacyCopy.text(true).contains("your own Google Drive"))
+    /** Google's view is told wherever the app speaks of privacy, in the same words. */
+    @Test fun privacyCopySaysWhatGoogleSees() {
+        for (part in listOf(DriveCopy.WHO_AND_WHEN, DriveCopy.CONTACTS, "your own Google Drive")) assertTrue(part, part in PrivacyCopy.text)
+        assertTrue("who you message and when, as Apple can on iPhone" in DriveCopy.WHO_AND_WHEN && "while PGP is on" in DriveCopy.WHO_AND_WHEN)
+        for (text in listOf(PrivacyCopy.text, DriveCopy.PGP_OFF)) for (untrue in listOf("no data collected", "No accounts")) assertFalse(text.contains(untrue, ignoreCase = true))
     }
 
     @Test fun reportsIncludeMessagesOnlyWhenAsked() {

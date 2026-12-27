@@ -26,14 +26,14 @@ class SystemTest {
     private val app = context.applicationContext as EpistoliApp
     private val root = sharedFolder()
     /** No backup folder: the backup is a file chosen with Android's picker, as in the shipping app. */
-    private val options = Environment.Options("systemtest", root)
+    private val options = Environment.Options("systemtest", other = loopbackDelivery(root))
     private lateinit var activity: ActivityScenario<MainActivity>
 
-    @Before fun launch() { Environment.erase(context, options); BackupFile(context).forget()
+    @Before fun launch() { ClosedScreens.watch(app); assertEquals("closed screens still in memory", 0, ClosedScreens.left()); Environment.erase(context, options); BackupFile(context).forget()
         // The app offers a backup once ever, and the emulator remembers that from the last run.
         context.getSharedPreferences("app.${options.name}", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         switch(); activity = ActivityScenario.launch(MainActivity::class.java) }
-    @After fun close() { activity.close(); app.model.environment?.erase(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList()) }
+    @After fun close() { activity.close(); app.model.environment?.erase(); root.deleteRecursively(); assertEquals("leaks", emptyList<String>(), TestHooks.violations.toList().also { TestHooks.violations.clear() }) }
     private fun switch() = runBlocking { withContext(Dispatchers.Main) { app.router.clear(); app.model.switchTo(options) } }
 
     private fun find(what: BySelector) = device.wait(Until.findObject(what), 15_000) ?: throw AssertionError("not found: $what. Screen: " + java.io.ByteArrayOutputStream().also { device.dumpWindowHierarchy(it) }.toString().let { Regex("(?:text|resource-id)=\"([^\"]+)\"").findAll(it).map { m -> m.groupValues[1] }.toList() })

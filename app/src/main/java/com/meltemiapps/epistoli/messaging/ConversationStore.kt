@@ -56,6 +56,8 @@ class ConversationStore(private val db: SealedDatabase) {
         return out.toByteArray()
     }
 
+    fun sender(id: UUID): TransportAddress? = db.first("SELECT sender FROM message WHERE id = ?", id.upper) { it.text("sender") }?.let { TransportAddress.of(it) }
+
     fun hasMessage(id: UUID): Boolean = db.first("SELECT 1 AS n FROM message WHERE id = ?", id.upper) { true } ?: false
 
     /** Creates the conversation if it doesn't exist yet. Returns the stored one. */
@@ -89,6 +91,30 @@ class ConversationStore(private val db: SealedDatabase) {
             execute("UPDATE conversation SET pgp = ?, pgpLamport = ? WHERE id = ?", setting.on, m.lamport, m.conversation.raw)
         }
         true
+    }
+
+    /**
+     * Someone (perhaps us) is reached at another address now: their chats go on there. A one-to-one chat's ID is made
+     * from both addresses, so it gets a new one, the same on both phones once each has the other's new code.
+     */
+    fun replaceAddress(old: TransportAddress, new: TransportAddress): Unit = db.write {
+        if (old == new) return@write
+        for (raw in query("SELECT id FROM conversation") { it.text("id") }) {
+            val id = ConversationId.of(raw) ?: continue
+            if (old !in id.directMembers) continue
+            val moved = ConversationId.direct(id.directMembers.first { it != old }, new) ?: continue
+            // A chat may have been started there already: then the two become one.
+            execute("""INSERT INTO conversation (id, owner, title, pgp, pgpLamport, lamport, createdAt, lastActivity)
+                SELECT ?, owner, title, pgp, pgpLamport, lamport, createdAt, lastActivity FROM conversation WHERE id = ?
+                ON CONFLICT(id) DO UPDATE SET lamport = max(lamport, excluded.lamport), createdAt = min(createdAt, excluded.createdAt), lastActivity = max(lastActivity, excluded.lastActivity),
+                pgp = CASE WHEN excluded.pgpLamport > pgpLamport THEN excluded.pgp ELSE pgp END, pgpLamport = max(pgpLamport, excluded.pgpLamport)""", moved.raw, raw)
+            execute("UPDATE OR IGNORE conversationMember SET conversationId = ? WHERE conversationId = ?", moved.raw, raw)
+            execute("UPDATE message SET conversationId = ? WHERE conversationId = ?", moved.raw, raw)
+            execute("DELETE FROM conversation WHERE id = ?", raw)
+        }
+        execute("UPDATE conversation SET owner = ? WHERE owner = ?", new.raw, old.raw)
+        execute("UPDATE OR REPLACE conversationMember SET address = ? WHERE address = ?", new.raw, old.raw)
+        execute("UPDATE message SET sender = ? WHERE sender = ?", new.raw, old.raw)
     }
 
     fun delete(id: ConversationId) = db.write {

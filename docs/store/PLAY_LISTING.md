@@ -2,14 +2,14 @@
 
 British English. `scripts/listing_check.py` counts the characters.
 
-> **Don't publish 1.0.0 (1) to everyone.** It can't deliver messages to another phone, and the texts below say it can. Use it for internal testing. Publish once Google Drive delivery is on (`docs/DRIVE_TRANSPORT.md`).
+> **Don't publish to everyone before trying it with two real Google accounts.** Delivery through Google Drive is on from 1.0.0 (2), but only a pretend Drive has been tested (`docs/DRIVE_TRANSPORT.md`, "Untested").
 
 ## Texts
 
 | Field | Text | Limit |
 |---|---|---|
 | App name | Epistoli: Family Messenger | 30 |
-| Short description | Encrypted family chats. No accounts to create, no ads, no tracking. | 80 |
+| Short description | Encrypted family chats through your own Google Drive. No ads, no tracking. | 80 |
 
 The home-screen name is **Επιστολή**.
 
@@ -23,8 +23,13 @@ There's no Epistoli account, and we never ask for a phone number or email addres
 PRIVATE BY DESIGN
 • Messages, photos and files are encrypted end to end with OpenPGP before they leave your phone.
 • Your key is made on your phone and protected by the Android Keystore.
-• Chats are delivered through your own Google Drive. We don't run servers, and we can't read your messages.
-• No analytics, advertising or tracking. We collect no data.
+• Chats are delivered through your own Google Drive. We don't run servers, and nothing is sent to us.
+• No analytics, advertising or tracking.
+
+WHAT GOOGLE CAN SEE
+• Google can see who you message and when, as Apple can on iPhone.
+• Google can't read your messages, photos or files while PGP is on. It's on unless you or someone else in the chat turns it off for that chat. With PGP off, Google can read that chat.
+• Anyone who has your code, or is in a group with you, can find out the name, photo and email address of your Google account.
 
 MADE FOR FAMILIES
 • One-to-one chats and family groups of up to 32 people.
@@ -43,7 +48,7 @@ IN YOUR CONTROL
 • Report a problem from any chat or contact. A pre-filled email opens in your own mail app, and you see everything before you send it.
 • Erase your key from the phone whenever you like.
 
-Epistoli needs Android 9 or later and a Google account for Google Drive. Everyone you chat with needs Epistoli on their own Android phone or tablet.
+Epistoli needs Android 9 or later and a Google account for Google Drive. Work, school and children's accounts may not allow the sharing it needs. Everyone you chat with needs Epistoli on their own Android phone or tablet. It doesn't reach the iPhone app yet.
 
 Epistoli is open source: https://github.com/meltemiapps/epistoli-android
 <!-- description:end -->
@@ -62,7 +67,7 @@ Epistoli is open source: https://github.com/meltemiapps/epistoli-android
 | Support | https://meltemiapps.github.io/epistoli-ios/support.html |
 | Terms | https://meltemiapps.github.io/epistoli-ios/terms.html |
 
-All four pages are live (checked 23 December 2026), but they describe only iPhone and iCloud. Add the Android wording in `ANDROID_PAGES.md` before any public release.
+All four pages are live and cover Android too (`ANDROID_PAGES.md`).
 
 ## Countries
 
@@ -73,18 +78,34 @@ All **except France and China mainland**, as on iPhone:
 
 ## Data safety
 
+Google counts data as "collected" when it leaves the phone, even if it goes only to the person's own Google Drive and never to us. End-to-end encrypted data that only sender and recipient can read is exempt, but PGP can be turned off for a chat, so messages and files are declared ([Data safety](https://support.google.com/googleplay/android-developer/answer/10787469)).
+
 | Question | Answer |
 |---|---|
-| Does your app collect or share any of the required user data types? | **No** |
+| Does your app collect or share any of the required user data types? | **Yes** |
+| Is all of the user data collected by your app encrypted in transit? | **Yes** (TLS) |
+| Which methods of account creation does your app support? | **My app does not allow users to create an account**. People use a Google account they already have |
+| Do you provide a way for users to request that their data be deleted? | **Yes**: Settings › Backup › Erase key on the phone, and the app's folders in their own Google Drive |
 
-Why this is right for **1.0.0 (1)**: nothing leaves the phone. The only network address in the app is the Terms page, which opens in the browser.
+| Data type | Collected | Shared | Processed ephemerally | Required or optional | Why |
+|---|---|---|---|---|---|
+| Messages › Other in-app messages | Yes | No | No | Required | App functionality |
+| Photos and videos › Photos | Yes | No | No | Optional | App functionality |
+| Photos and videos › Videos | Yes | No | No | Optional | App functionality |
+| Files and docs › Files and docs | Yes | No | No | Optional | App functionality |
+| Personal info › User IDs | Yes | No | No | Required | App functionality. The code and folder links that stand for a person |
 
-Why it should still be right **with Drive on**: Google says end-to-end encrypted data that only the sender and recipient can read needn't be declared, and a transfer the person starts themselves isn't "sharing" ([Data safety](https://support.google.com/googleplay/android-developer/answer/10787469)). Two things to settle then:
+"Shared: No", because a transfer the person starts themselves, to the people they choose, isn't sharing in Google's sense.
 
-- A chat with **PGP off** isn't end-to-end encrypted. Its messages, photos and files would have to be declared, or PGP made compulsory on Android.
-- If Google's sign-in library is added, check what that library itself collects.
+Not declared, and why:
 
-Then the form asks about account creation: **my app doesn't let people create an account**.
+- **Name:** it travels only inside "My code", from screen to camera, and inside encrypted messages. In a group with PGP off it is readable too, as part of the message.
+- **Email address:** the app asks Google Drive for the account's address and keeps it on the phone. It sends it nowhere. Google itself tells it to anyone who looks up who owns a folder they have the link to. That is said in the store description, the app and the privacy policy. If Google's reviewers see it as sharing by the app, declare Name and Email address too.
+- **Contacts:** the app doesn't read the phone's contacts.
+
+**The form has no place to say what Google sees.** It is said in the store description, the app and the privacy policy: Google can see who talks to whom and when, as Apple can on iPhone, and can't read message content while PGP is on.
+
+Google publishes what its libraries collect. For the parts that sign-in brings along (base, basement, tasks) it says no end-user data. Nothing was found for `play-services-auth` itself: check the SDK page in Play Console when filling in the form.
 
 Reports go through the person's own mail app, sent by them.
 
@@ -109,8 +130,9 @@ Category: **Social networking, forums, blogs and UGC sharing**, or "All other ap
 | Declaration | Answer |
 |---|---|
 | Ads | No |
-| App access | All of the app can be used without a login. In the note for the reviewer: "To add a contact, scan or paste the code of a second phone. Version 1.0.0 doesn't deliver messages to the other phone yet; every chat says so." |
+| App access | **Part of the app is restricted**: it needs a Google account with Google Drive. In the note for the reviewer: "On the first screen, type a name, tap Create my key and choose any personal Google account. The app only sees files it makes itself. To chat, install it on a second device with another Google account, and scan or paste each other's code." |
 | Target audience | 13 and over. Choosing younger groups brings in Google's Families rules |
+| Google sign-in | The app asks for `drive.file` only, which Google lists as non-sensitive. The Cloud project's consent screen must be "In production" before a public release: in "Testing", only listed test users can connect, and they must connect again every 7 days |
 | News, health, financial features, government | None |
 | Advertising ID | Not used. The permission isn't in the app |
 | Encryption (US export laws) | The app uses standard published encryption and is open source. Read the statement and accept it yourself |

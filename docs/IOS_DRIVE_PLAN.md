@@ -17,7 +17,7 @@ Add a `DriveTransport` beside `CloudKitTransport`, behind the existing `Transpor
 
 ## 3. One person, two addresses
 
-This is the hard part. A contact code holds **one** address, and an iPhone user's is `icloud:…`. An Android phone can't reach that, so the iPhone user also needs a `gdrive:` address. If the same key turns up under a second address, both apps refuse it today ("this key belongs to another contact"), and that rule is a good protection.
+This is the hard part. A contact code holds **one** address, and an iPhone user's is `icloud:…`. An Android phone can't reach that, so the iPhone user also needs a `gdrive:` address. If the same key turns up under a second address, iOS refuses it ("this key belongs to another contact"). Android 1.0.0 (2) takes a new address in place of the old one, only from the person's own code, and for a contact checked in person only by scanning (`DRIVE_TRANSPORT.md`, "Changing address"). Neither keeps two addresses.
 
 Proposal: **contact code version 3**, which holds a list of addresses. Everything else stays as in version 2.
 
@@ -53,7 +53,7 @@ Privacy policy, App Privacy answers, support page and review notes all say iClou
 
 1. The counter fix.
 2. Contact code version 3 and several addresses per contact, on both apps, with shared test files.
-3. Android: sign-in, and Drive tried on real accounts.
+3. Android: Drive tried on real accounts (sign-in and transport are built).
 4. iOS: sign-in and Drive transport.
 5. Mixed one-to-one chats, then mixed groups.
 6. Texts, store answers, release of both.

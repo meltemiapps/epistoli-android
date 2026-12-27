@@ -673,3 +673,20 @@ the library.  If this is what you want to do, use the GNU Lesser General
 Public License instead of this License.  But first, please read
 <https://www.gnu.org/licenses/why-not-lgpl.html>.
 
+                    ADDITIONAL PERMISSION UNDER GNU GPL VERSION 3 SECTION 7
+
+  This part is not in the GNU General Public License. It was added by
+Meltemi Apps, the copyright holder of Epistoli for Android ("this
+Program"), and gives you a permission on top of that license.
+
+  If you modify this Program, or any covered work, by linking or combining
+it with Google Play services client libraries (the libraries published as
+com.google.android.gms:play-services-auth and the com.google.android.gms
+libraries it depends on, or modified versions of those libraries),
+containing parts covered by the terms of the Android Software Development
+Kit License Agreement, the licensors of this Program grant you additional
+permission to convey the resulting work.
+
+  The app uses these libraries only to ask for access to the person's own
+Google Drive. This permission covers no other library and changes nothing
+else in the license. As section 7 says, you may remove it from your copy.

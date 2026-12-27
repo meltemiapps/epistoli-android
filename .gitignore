@@ -7,6 +7,7 @@ build/
 /interop/tmp/
 
 # Signing and local settings: never commit
+/keys/
 *.jks
 *.keystore
 *.p12
@@ -23,3 +24,7 @@ client_secret*.json
 .DS_Store
 __pycache__/
 /vendor/
+
+# Google Drive key and client ID (docs/DRIVE_TRANSPORT.md): local only
+/drive.properties
+*credentials*.properties

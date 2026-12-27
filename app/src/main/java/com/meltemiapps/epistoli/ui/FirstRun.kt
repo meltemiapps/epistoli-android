@@ -46,11 +46,14 @@ fun OnboardingScreen() {
     }
     LaunchedEffect(Unit) { model.lookForBackup() }
 
+    val connector = rememberDriveConnector { model.createIdentity(name, it) }
     fun create() {
-        if (working || name.trimmed().isEmpty()) return
+        if (working || connector.working || name.trimmed().isEmpty()) return
+        error = null
+        if (model.usesDrive) return connector.start(choose = true)
         working = true
         scope.launch {
-            try { model.createIdentity(name) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = "Couldn't create your key: ${e.message}" } finally { working = false }
+            try { model.createIdentity(name, null) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = "Couldn't create your key: ${e.message}" } finally { working = false }
         }
     }
 
@@ -65,15 +68,18 @@ fun OnboardingScreen() {
                         options = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done))
                     Text("This name is shown in your code. Your family can rename you on their phones.", size = 13.sp, alpha = 0.9f)
                 }
-                Button("Create my key", Modifier.testTag("onboarding.create"), enabled = name.trimmed().isNotEmpty(), busy = working, onClick = ::create)
+                Button("Create my key", Modifier.testTag("onboarding.create"), enabled = name.trimmed().isNotEmpty(), busy = working || connector.working, onClick = ::create)
+                Caption("Next, Google asks which account to use.")
+                (error ?: connector.error)?.let { ErrorBanner(it, "onboarding.error") }
+                DriveNote()
                 if (model.backupFile != null) Button("Restore from a backup file…", Modifier.testTag("onboarding.restore"), ButtonKind.SOFT) { picker.launch(ANY_FILE) }
             }
             TermsLine("onboarding.terms")
+            if (found != null) error?.let { ErrorBanner(it, "onboarding.error") }
             Card(spacing = 6.dp) {
                 Text("Your key", weight = Semi)
                 Text("Your encryption key is made on this device. You can back it up to a file you choose, for example in your own Google Drive, locked with a passphrase only you know, so a new phone can keep the same key.", size = 14.sp, alpha = 0.95f)
             }
-            error?.let { ErrorBanner(it, "onboarding.error") }
         }
     }
 }
@@ -219,7 +225,7 @@ fun EraseScreen() {
     Page("Erase key", router::back) {
         Card(spacing = 8.dp) {
             Labelled("This erases your key from this device", Icon.WARNING, tint = Warning)
-            Text("Your key, your contacts, your chats and the key that protects them are deleted from this device. Your backup file stays. To use ${stringResource(R.string.app_name)} again, restore the backup with your passphrase.", size = 14.sp)
+            Text("Your key, your contacts, your chats and the key that protects them are deleted from this device. Your backup file stays, and so does what you sent, in your Google Drive, until you delete its folders there. To use ${stringResource(R.string.app_name)} again, restore the backup with your passphrase.", size = 14.sp)
         }
         Card(spacing = 10.dp) {
             Text("Type $ERASE_WORD to confirm", weight = Semi)

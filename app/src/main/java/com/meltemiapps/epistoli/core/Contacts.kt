@@ -58,22 +58,37 @@ sealed interface KeyOfferOutcome {
     data object Verified : KeyOfferOutcome
     /** A different key for a known contact. [warning] is false only when it was scanned in person. */
     data class KeyChanged(val warning: Boolean) : KeyOfferOutcome
+    /** The same person and key, now reached at another address (another Google account, for example). */
+    data class Moved(val from: TransportAddress) : KeyOfferOutcome
 }
 
 sealed class KeyOfferException(message: String) : Exception(message) {
     class OwnCode : KeyOfferException("own code")
     class KeyBelongsToAnotherContact(val name: String) : KeyOfferException("key belongs to another contact")
+    /** The code has [name]'s key but a new address, and wasn't scanned in person. */
+    class NewAddressNeedsScan(val name: String) : KeyOfferException("new address, not scanned in person")
 }
 
 object ContactRules {
-    /** Decides what an offered key does to the contact list. Pure: the caller saves the result. */
+    /**
+     * Decides what an offered key does to the contact list. Pure: the caller saves the result.
+     *
+     * [direct]: the person gave us this code themselves, rather than a group introducing its members. Only then
+     * can a known key get a new address: a code's address isn't signed, so for a contact whose key was checked
+     * in person, the new one must be scanned in person too.
+     */
     fun apply(
         offer: OfferedKey, existing: Contact?, contactWithSameKey: Contact?,
-        ownFingerprint: String, ownAddress: TransportAddress, now: Double,
+        ownFingerprint: String, ownAddress: TransportAddress, now: Double, direct: Boolean = false,
     ): Pair<Contact, KeyOfferOutcome> {
         if (offer.fingerprint.equals(ownFingerprint, ignoreCase = true) || offer.address == ownAddress) throw KeyOfferException.OwnCode()
         if (contactWithSameKey != null && contactWithSameKey.address != offer.address) {
-            throw KeyOfferException.KeyBelongsToAnotherContact(contactWithSameKey.displayName)
+            if (!direct || existing != null) throw KeyOfferException.KeyBelongsToAnotherContact(contactWithSameKey.displayName)
+            val scanned = offer.source == KeySource.SCANNED_IN_PERSON
+            if (contactWithSameKey.isVerified && !scanned) throw KeyOfferException.NewAddressNeedsScan(contactWithSameKey.displayName)
+            val keys = if (scanned) contactWithSameKey.keys.dropLast(1) + contactWithSameKey.currentKey.copy(source = KeySource.SCANNED_IN_PERSON) else contactWithSameKey.keys
+            return contactWithSameKey.copy(address = offer.address, mailbox = offer.mailbox ?: contactWithSameKey.mailbox, keys = keys,
+                keyChangedAt = if (scanned) null else contactWithSameKey.keyChangedAt) to KeyOfferOutcome.Moved(contactWithSameKey.address)
         }
         val newKey = ContactKey(offer.fingerprint, offer.publicKey, offer.source, now)
         if (existing == null) {

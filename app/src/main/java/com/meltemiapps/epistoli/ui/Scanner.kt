@@ -50,17 +50,23 @@ fun Scanner(modifier: Modifier, onCode: (String) -> Unit) {
         // The codes are dense (a whole public key): the default 640 x 480 leaves too few pixels per square.
         val sharp = ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(1280, 960), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build()
         val analysis = ImageAnalysis.Builder().setResolutionSelector(sharp).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
-        analysis.setAnalyzer(executor) { image ->
-            val text = image.use(::read)
-            if (text != null) scope.launch { if (!delivered) { delivered = true; haptics.performHapticFeedback(HapticFeedbackType.Confirm); latest(text) } }
-        }
+        val reader = CodeReader { text -> scope.launch { if (!delivered) { delivered = true; haptics.performHapticFeedback(HapticFeedbackType.Confirm); latest(text) } } }
+        analysis.setAnalyzer(executor, reader)
         try {
             val selector = if (provider.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
             provider.bindToLifecycle(owner, selector, preview, analysis)
             awaitCancellation()
-        } finally { provider.unbind(preview, analysis); analysis.clearAnalyzer(); executor.shutdown() }
+        } finally {
+            provider.unbind(preview, analysis); analysis.clearAnalyzer(); executor.shutdown()
+            // The camera library remembers the last preview and reader until the camera is used again. Neither may hold on to our closed screen.
+            preview.surfaceProvider = null; reader.found = null
+        }
     }
     AndroidView({ view }, modifier)
+}
+
+private class CodeReader(@Volatile var found: ((String) -> Unit)?) : ImageAnalysis.Analyzer {
+    override fun analyze(image: ImageProxy) { image.use(::read)?.let { found?.invoke(it) } }
 }
 
 private fun read(image: ImageProxy): String? {

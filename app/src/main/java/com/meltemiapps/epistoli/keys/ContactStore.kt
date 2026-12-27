@@ -16,14 +16,25 @@ class ContactStore(private val db: SealedDatabase) {
     fun contact(id: UUID): Contact? = all().firstOrNull { it.id == id }
 
     /** Applies a scanned or pasted key (see [ContactRules]) and saves the result, atomically. */
-    fun offer(offer: OfferedKey, me: Identity, now: Double = nowSeconds()): Pair<Contact, KeyOfferOutcome> = db.write {
+    fun offer(offer: OfferedKey, me: Identity, now: Double = nowSeconds(), direct: Boolean = false): Pair<Contact, KeyOfferOutcome> = db.write {
         val all = all()
         val existing = all.firstOrNull { it.address == offer.address }
         val sameKey = all.firstOrNull { it.currentKey.fingerprint == offer.fingerprint }
-        val result = ContactRules.apply(offer, existing, sameKey, me.fingerprint.hex, me.address, now)
-        save(result.first, isNew = existing == null, now = now)
+        val result = ContactRules.apply(offer, existing, sameKey, me.fingerprint.hex, me.address, now, direct)
+        save(result.first, isNew = result.second == KeyOfferOutcome.Added, now = now)
         result
     }
+
+    /** Addresses contacts had before, and our own former ones (no contact). */
+    fun formerAddresses(): Map<TransportAddress, UUID?> = db.query("SELECT * FROM formerAddress") { TransportAddress.of(it.text("address")) to it.textOrNull("contactId")?.let(::parseUuid) }
+        .mapNotNull { (a, c) -> a?.let { it to c } }.toMap()
+
+    /** [old] is where [contact] was reached until now; null: where we were. */
+    fun addFormer(old: TransportAddress, new: TransportAddress, contact: UUID?) = db.write {
+        execute("INSERT OR REPLACE INTO formerAddress (address, contactId) VALUES (?, ?)", old.raw, contact?.upper)
+        execute("DELETE FROM formerAddress WHERE address = ?", new.raw)
+    }
+    fun forgetOwnFormer() = db.execute("DELETE FROM formerAddress WHERE contactId IS NULL")
 
     fun rename(id: UUID, name: String) {
         val trimmed = name.trimmed()
@@ -36,8 +47,10 @@ class ContactStore(private val db: SealedDatabase) {
 
     /** Replaces every contact, atomically: used to restore a key backup. */
     fun replaceAll(contacts: List<Contact>, now: Double = nowSeconds()) = db.write {
+        val former = formerAddresses()
         execute("DELETE FROM contact")
         contacts.forEach { save(it, isNew = true, now = now) }
+        for ((address, id) in former) if (contacts.any { it.id == id && it.address != address }) execute("INSERT INTO formerAddress (address, contactId) VALUES (?, ?)", address.raw, id!!.upper)
     }
 
     fun delete(id: UUID) = db.execute("DELETE FROM contact WHERE id = ?", id.upper)
@@ -48,7 +61,7 @@ class ContactStore(private val db: SealedDatabase) {
                 c.id.upper, c.displayName, c.address.raw, c.keyChangedAt, now, c.mailbox?.hex, c.blockedAt)
         } else {
             // The person may have renamed the contact; a code's name never overwrites it.
-            db.execute("UPDATE contact SET keyChangedAt = ?, mailbox = ? WHERE id = ?", c.keyChangedAt, c.mailbox?.hex, c.id.upper)
+            db.execute("UPDATE contact SET address = ?, keyChangedAt = ?, mailbox = ? WHERE id = ?", c.address.raw, c.keyChangedAt, c.mailbox?.hex, c.id.upper)
         }
         db.execute("DELETE FROM contactKey WHERE contactId = ?", c.id.upper)
         for (k in c.keys) {

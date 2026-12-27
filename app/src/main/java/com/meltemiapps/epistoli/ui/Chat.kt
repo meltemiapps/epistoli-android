@@ -62,8 +62,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.FileProvider
 import com.meltemiapps.epistoli.AppModel
-import com.meltemiapps.epistoli.Features
-import com.meltemiapps.epistoli.NOT_DELIVERED
+import com.meltemiapps.epistoli.DriveCopy
 import com.meltemiapps.epistoli.core.*
 import com.meltemiapps.epistoli.messaging.ChatMessage
 import com.meltemiapps.epistoli.messaging.Conversation
@@ -119,7 +118,9 @@ fun ChatScreen(id: ConversationId) {
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { import(it, "that photo", AttachmentSource.PHOTOS) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { import(it, "that file", AttachmentSource.FILES) }
     BackHandler(attaching) { attaching = false }
-    DisposableEffect(id) { onDispose { model.sendError = null } }
+    DisposableEffect(id) { model.lookNow(); onDispose { model.sendError = null } }
+    // A text that couldn't be sent comes back, also when the chat was left in the meantime.
+    LaunchedEffect(id, model.unsent[id]) { if (draft.text.isEmpty()) model.takeUnsent(id)?.let { draft.setTextAndPlaceCursorAtEnd(it); if (model.sendError == null) model.sendError = "This message wasn't sent. Try again." } }
 
     Screen {
         Column(Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize().safeDrawingPadding()) {
@@ -130,12 +131,10 @@ fun ChatScreen(id: ConversationId) {
                 report = { reporting = true })
             Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 10.dp), Arrangement.spacedBy(8.dp)) {
                 Text(when {
-                    !conversation.pgp && Features.GOOGLE_DRIVE -> "PGP off: protected in transit (TLS) and by your cloud provider, who could technically read it."
-                    !conversation.pgp -> "PGP off: messages are signed, but not PGP-encrypted."
+                    !conversation.pgp -> "PGP off: ${DriveCopy.PGP_OFF}"
                     conversation.members.all { model.contact(it)?.isVerified == true } -> "PGP on: only the people in this chat can read it. Keys checked by QR code."
                     else -> "PGP on: only the people in this chat can read it. Scan their code in person to check their key."
                 }, Modifier.testTag("banner.pgp").fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.32f)).padding(horizontal = 12.dp, vertical = 8.dp), size = 12.sp, align = TextAlign.Center)
-                if (!Features.GOOGLE_DRIVE) Text(NOT_DELIVERED, Modifier.testTag("banner.notdelivered").fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.32f)).padding(horizontal = 12.dp, vertical = 8.dp), size = 12.sp, weight = Semi, align = TextAlign.Center)
                 changed.forEach { KeyChangeBanner(it.displayName) }
             }
             MessageList(conversation, messages, Modifier.weight(1f)) { message, info ->
@@ -143,6 +142,7 @@ fun ChatScreen(id: ConversationId) {
                     try { viewing = AttachmentViewer.open(context, info, model.attachmentData(message)) } catch (e: CancellationException) { throw e } catch (_: Exception) { model.sendError = "Couldn't open ${info.name}." }
                 }
             }
+            if (id in model.sending) Text("Sending…", Modifier.testTag("chat.sending").padding(end = 24.dp, bottom = 6.dp).fillMaxWidth(), size = 12.sp, alpha = 0.9f, align = TextAlign.End)
             model.sendError?.let { error ->
                 Labelled(error, Icon.ALERT, Modifier.testTag("chat.error").padding(start = 16.dp, end = 16.dp, bottom = 6.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.45f)).tap("Dismiss") { model.sendError = null }.padding(10.dp), size = 13.sp)
             }
@@ -154,7 +154,7 @@ fun ChatScreen(id: ConversationId) {
                 Icon(Icon.KEY, 20.dp); Text(AppModel.OLD_IDENTITY, Modifier.weight(1f), size = 14.sp, weight = Semi)
             } else Composer(draft, { attaching = true; focus.clearFocus() }) {
                 val text = draft.string
-                guarded { draft.clearText(); if (!model.send(text, id) && draft.text.isEmpty()) draft.setTextAndPlaceCursorAtEnd(text) }
+                guarded { draft.clearText(); model.send(text, id) }
             }
         }
         AnimatedVisibility(attaching, Modifier.align(Alignment.BottomCenter).widthIn(max = 760.dp).safeDrawingPadding(), slideInVertically { it } + fadeIn(), slideOutVertically { it } + fadeOut()) {
@@ -162,8 +162,7 @@ fun ChatScreen(id: ConversationId) {
         }
     }
 
-    if (confirmingPgpOff) Confirm("Turn PGP off for this chat?", if (Features.GOOGLE_DRIVE) "New messages will be protected in transit (TLS) and by your cloud provider, who could technically read them. Everyone in the chat sees the change."
-        else "New messages will be signed, but not PGP-encrypted: once messages can be delivered, your cloud provider could technically read them. This version doesn't deliver messages yet.",
+    if (confirmingPgpOff) Confirm("Turn PGP off for this chat?", "${DriveCopy.PGP_OFF} They stay readable there until they're deleted. Everyone in the chat sees the change.",
         listOf(DialogAction("Turn PGP off", "pgp.confirmOff", destructive = true) { scope.launch { model.setPgp(false, id) } }), onDismiss = { confirmingPgpOff = false })
     if (confirmingBlock && other != null) BlockDialog(other, "Their messages and chat invitations will be dropped without telling them. You can unblock them later.") { confirmingBlock = false }
     if (reporting) ReportSheet(other, id) { reporting = false }
@@ -181,7 +180,7 @@ private fun ChatHeader(c: Conversation, title: String, contact: Contact?, modifi
         Box(Modifier.testTag("header.back").size(44.dp).clip(CircleShape).tap(onClick = back).semantics { contentDescription = "Back to chats" }, Alignment.Center) { Icon(Icon.BACK, 22.dp) }
         Column(Modifier.testTag("chat.title").weight(1f).tap(enabled = contact != null, onClick = openDetails)) {
             Text(title, size = 17.sp, weight = Semi, maxLines = 1)
-            Text(if (c.pgp) "End-to-end encrypted" else "Encrypted in transit", size = 12.sp, alpha = 0.9f, maxLines = 1)
+            Text(if (c.pgp) "End-to-end encrypted" else "Google can read new messages", size = 12.sp, alpha = 0.9f, maxLines = 1)
         }
         Box {
             Box(Modifier.testTag("chat.menu").size(44.dp).clip(CircleShape).tap { menu = true }.semantics { contentDescription = "Chat options" }, Alignment.Center) { Icon(Icon.MORE, 22.dp) }
@@ -240,7 +239,7 @@ private fun MessageRow(m: ChatMessage, showSender: Boolean, onOpen: (ChatMessage
             }
             is MessageContent.PgpSetting -> {}
         }
-        if (!m.pgp) Labelled("Encrypted in transit only", Icon.UNLOCK, Modifier.padding(horizontal = 8.dp).alpha(0.85f), size = 11.sp, weight = FontWeight.Normal)
+        if (!m.pgp) Labelled("Not PGP-encrypted: Google can read it", Icon.UNLOCK, Modifier.padding(horizontal = 8.dp).alpha(0.85f), size = 11.sp, weight = FontWeight.Normal)
     }
 }
 
@@ -281,7 +280,7 @@ private fun AttachSheet(pgp: Boolean, onPhotos: () -> Unit, onFiles: () -> Unit,
     @Composable fun Row(title: String, tag: String, fill: Float, onClick: () -> Unit) =
         Box(Modifier.testTag(tag).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color.White.copy(alpha = fill)).tap(onClick = onClick).heightIn(min = 48.dp), Alignment.Center) { Text(title, weight = if (fill > 0.2f) Semi else FontWeight.Medium) }
     Column(Modifier.testTag("attach.sheet").padding(start = 10.dp, end = 10.dp, bottom = 8.dp).fillMaxWidth().clip(shape).background(Glass.sheet).border(1.dp, Color.White.copy(alpha = 0.4f), shape).padding(14.dp), Arrangement.spacedBy(8.dp)) {
-        Text(if (pgp) "Attach, encrypted on your phone before it leaves" else "Attach. PGP is off for this chat: protected in transit only", Modifier.fillMaxWidth().padding(bottom = 2.dp), size = 13.sp, alpha = 0.95f, align = TextAlign.Center)
+        Text(if (pgp) "Attach, encrypted on your phone before it leaves" else "Attach. PGP is off for this chat: Google can read what you send", Modifier.fillMaxWidth().padding(bottom = 2.dp), size = 13.sp, alpha = 0.95f, align = TextAlign.Center)
         Row(AttachmentSource.PHOTOS.label, "attach.photos", 0.16f, onPhotos)
         Row(AttachmentSource.FILES.label, "attach.files", 0.16f, onFiles)
         Row("Cancel", "attach.cancel", 0.26f, onCancel)

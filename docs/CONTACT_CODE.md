@@ -12,7 +12,7 @@ Code: `Packages/EpistoliCore/Sources/EpistoliCore/ContactCode.swift` (encoding) 
 | fingerprint | 20 bytes | OpenPGP v4 fingerprint of the key below |
 | mailbox | 16 bytes | Random mailbox ID (below) |
 | address length | 1 byte | at most 128 |
-| address | variable | UTF-8 `scheme:value`, printable ASCII. v1: `loopback:<32 hex>` (section 4), later `icloud:…` (section 5) |
+| address | variable | UTF-8 `scheme:value`, printable ASCII. v1: `loopback:<32 hex>` (section 4), later `icloud:…` (section 5, iPhone) and `gdrive:…` (Android) |
 | name length | 1 byte | at most 64 |
 | name | variable | UTF-8, cut to 64 bytes on a character boundary |
 | key length | 2 bytes | big-endian, 1 to 4096 |
