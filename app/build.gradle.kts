@@ -8,8 +8,8 @@ plugins {
 fun setting(name: String) = providers.gradleProperty("epistoli.$name").get()
 fun quoted(name: String) = "\"${setting(name)}\""
 
-/** The upload key: build/release/ on the SSD, never in git. Without it, the release build is unsigned. */
-val signing = rootProject.file("build/release/signing.properties")
+/** The upload key: keys/, never in git and outside build/, so that cleaning can't delete it. Without it, the release build is unsigned. */
+val signing = rootProject.file("keys/signing.properties")
     .takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
 
 /** The app's Google Drive key, in drive.properties at the top of the project: never in git. Without it, contacts' folders can't be read. */
@@ -36,7 +36,7 @@ android {
     }
     signingConfigs {
         if (signing != null) create("upload") {
-            storeFile = rootProject.file("build/release/" + signing.getProperty("storeFile"))
+            storeFile = rootProject.file("keys/" + signing.getProperty("storeFile"))
             storePassword = signing.getProperty("storePassword")
             keyAlias = signing.getProperty("keyAlias")
             keyPassword = signing.getProperty("keyPassword")
