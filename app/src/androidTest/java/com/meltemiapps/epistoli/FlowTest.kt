@@ -57,7 +57,7 @@ class FlowTest {
     private fun node(tag: String) = ui.onNodeWithTag(tag, useUnmergedTree = true)
     /** None while one screen gives way to another (Google's and ours): then there is nothing to look at for a moment. */
     private fun count(tag: String) = try { ui.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().size } catch (_: IllegalStateException) { 0 }
-    private fun until(what: String, condition: () -> Boolean) = try { ui.waitUntil(what, 15_000, condition) } catch (e: ComposeTimeoutException) {
+    private fun until(what: String, condition: () -> Boolean) = try { ui.waitUntil(what, 15_000) { try { condition() } catch (e: IllegalStateException) { if ("No compose hierarchies" in e.message.orEmpty()) false else throw e } } } catch (e: ComposeTimeoutException) {
         val shown = ui.onAllNodes(SemanticsMatcher("any") { true }, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { n ->
             listOfNotNull(n.config.getOrNull(SemanticsProperties.TestTag), n.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text.take(80) }).joinToString("=").ifEmpty { null } }
         throw AssertionError("not so: $what. On screen: $shown", e)
